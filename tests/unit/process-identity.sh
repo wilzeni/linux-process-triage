@@ -99,7 +99,12 @@ mock_collect_identity() {
         : > "$MARKER_FILE"
 
         printf 'Name:\tfixture\n'
-        printf 'State:\tS (sleeping)\n'
+        case "$scenario" in
+            zombie) printf 'State:\tZ (zombie)\n' ;;
+            stopped) printf 'State:\tT (stopped)\n' ;;
+            traced) printf 'State:\tt (tracing stop)\n' ;;
+            *) printf 'State:\tS (sleeping)\n' ;;
+        esac
         printf 'Tgid:\t123\nPid:\t123\nPPid:\t1\n'
         printf 'Uid:\t1000\t1000\t1000\t1000\n'
 
@@ -108,7 +113,7 @@ mock_collect_identity() {
         fi
     }
 
-    collect_process_identity 123
+    report_process 123
 }
 
 run_case "simple comm" 0 '^123456$' '' parse_process_starttime 123 "$(make_stat worker 123456)"
@@ -126,6 +131,11 @@ run_case "process disappeared during collection" 1 '' '^Error: Unable to verify 
 run_case "initial starttime unavailable" 1 '' '^Error: Unable to read process starttime for PID 123$' mock_collect_identity initial_unavailable
 run_case "status unavailable" 1 '' '^Error: Unable to read process status for PID 123$' mock_collect_identity status_unavailable
 run_case "required status field missing" 1 '' '^Error: Missing process status field: Threads$' mock_collect_identity missing_field
+
+run_case "sleeping process has no state finding" 0 '^No state-based findings\.$' '' mock_collect_identity stable
+run_case "zombie finding" 0 '^\[INFO\] PROCESS_ZOMBIE:' '' mock_collect_identity zombie
+run_case "stopped process finding" 0 '^\[INFO\] PROCESS_STOPPED:' '' mock_collect_identity stopped
+run_case "trace stop is distinct from signal stop" 0 '^No state-based findings\.$' '' mock_collect_identity traced
 
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
