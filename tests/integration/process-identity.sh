@@ -96,5 +96,12 @@ run_case "thread count" 0 stdout '^Threads: 2$' --pid "$fixture_pid"
 run_case "effective UID" 0 stdout "^Effective UID: $(id -u)$" --pid "$fixture_pid"
 run_case "reject non-leader TID" 1 stderr "^Error: PID $worker_tid is not a thread group leader$" --pid "$worker_tid"
 
+run_case "clock tick rate" 0 stdout "^Clock ticks per second: $(getconf CLK_TCK)$" --pid "$fixture_pid"
+run_case "user CPU ticks" 0 stdout '^User CPU ticks: [0-9]+$' --pid "$fixture_pid"
+run_case "system CPU ticks" 0 stdout '^System CPU ticks: [0-9]+$' --pid "$fixture_pid"
+run_case "leader nice" 0 stdout '^Nice \(leader\): -?[0-9]+$' --pid "$fixture_pid"
+run_case "leader policy" 0 stdout '^Policy ID \(leader\): [0-9]+$' --pid "$fixture_pid"
+run_case "leader context switches" 0 stdout '^Voluntary context switches \(leader\): [0-9]+$' --pid "$fixture_pid"
+
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
