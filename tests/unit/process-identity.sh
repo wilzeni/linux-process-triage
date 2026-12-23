@@ -59,9 +59,9 @@ run_case() {
 }
 
 make_stat() {
-    local name=$1 starttime=$2
-    printf '123 (%s) S 1 123 123 0 -1 4194304 0 0 0 0 10 2 0 0 20 0 1 0 %s 4096 1 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0\n' \
-        "$name" "$starttime"
+    local name=$1 starttime=$2 minor=${3:-37} major=${4:-2}
+    printf '123 (%s) S 1 123 123 0 -1 4194304 %s 0 %s 0 10 2 0 0 20 0 1 0 %s 4096 1 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0\n' \
+        "$name" "$minor" "$major" "$starttime"
 }
 
 mock_collect_identity() {
@@ -88,7 +88,11 @@ mock_collect_identity() {
             esac
         fi
 
-        make_stat fixture 123456
+        if [[ $scenario == malformed_faults ]]; then
+            make_stat fixture 123456 invalid -1
+        else
+            make_stat fixture 123456
+        fi
     }
 
     read_process_status() {
@@ -116,6 +120,25 @@ mock_collect_identity() {
             printf 'nonvoluntary_ctxt_switches:\t20\n'
             printf 'Cpus_allowed_list:\t0-1\n'
         fi
+
+        case "$scenario" in
+            zombie|missing_memory) ;;
+            malformed_memory)
+                printf 'VmSize:\t-1 kB\n'
+                printf 'VmRSS:\t4096 MB\n'
+                printf 'VmSwap:\t12 kB extra\n'
+                ;;
+            *)
+                printf 'VmSize:\t   32768 kB\n'
+                printf 'VmRSS:\t    8192 kB\n'
+                printf 'VmPeak:\t   65536 kB\n'
+                printf 'VmHWM:\t   16384 kB\n'
+                printf 'RssAnon:\t    4096 kB\n'
+                printf 'RssFile:\t    4096 kB\n'
+                printf 'RssShmem:\t      0 kB\n'
+                printf 'VmSwap:\t      0 kB\n'
+                ;;
+        esac
     }
 
     report_process 123
@@ -151,6 +174,24 @@ run_case "leader voluntary switches" 0 '^Voluntary context switches \(leader\): 
 run_case "leader involuntary switches" 0 '^Involuntary context switches \(leader\): 20$' '' mock_collect_identity stable
 run_case "leader CPU affinity" 0 '^Allowed CPUs \(leader\): 0-1$' '' mock_collect_identity stable
 run_case "missing scheduling field" 0 '^Voluntary context switches \(leader\): Unavailable$' '' mock_collect_identity missing_scheduling
+
+run_case "virtual memory" 0 '^Virtual memory \(KiB\): 32768$' '' mock_collect_identity stable
+run_case "resident memory" 0 '^Resident memory \(KiB\): 8192$' '' mock_collect_identity stable
+run_case "peak virtual memory" 0 '^Peak virtual memory \(KiB\): 65536$' '' mock_collect_identity stable
+run_case "peak resident memory" 0 '^Peak resident memory \(KiB\): 16384$' '' mock_collect_identity stable
+run_case "anonymous RSS" 0 '^Anonymous resident memory \(KiB\): 4096$' '' mock_collect_identity stable
+run_case "file-backed RSS" 0 '^File-backed resident memory \(KiB\): 4096$' '' mock_collect_identity stable
+run_case "zero shmem RSS" 0 '^Shmem resident memory \(KiB\): 0$' '' mock_collect_identity stable
+run_case "zero swap" 0 '^Anonymous private swap \(KiB\): 0$' '' mock_collect_identity stable
+run_case "minor page faults" 0 '^Minor page faults: 37$' '' mock_collect_identity stable
+run_case "major page faults" 0 '^Major page faults: 2$' '' mock_collect_identity stable
+run_case "missing memory field" 0 '^Resident memory \(KiB\): Unavailable$' '' mock_collect_identity missing_memory
+run_case "zombie memory unavailable" 0 '^Virtual memory \(KiB\): Unavailable$' '' mock_collect_identity zombie
+run_case "negative memory value" 0 '^Virtual memory \(KiB\): Unavailable$' '' mock_collect_identity malformed_memory
+run_case "invalid memory unit" 0 '^Resident memory \(KiB\): Unavailable$' '' mock_collect_identity malformed_memory
+run_case "trailing memory value" 0 '^Anonymous private swap \(KiB\): Unavailable$' '' mock_collect_identity malformed_memory
+run_case "invalid minor faults" 0 '^Minor page faults: Unavailable$' '' mock_collect_identity malformed_faults
+run_case "negative major faults" 0 '^Major page faults: Unavailable$' '' mock_collect_identity malformed_faults
 
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]

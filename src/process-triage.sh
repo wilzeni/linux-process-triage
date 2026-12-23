@@ -54,6 +54,33 @@ read_process_status() {
     cat -- "/proc/$pid/status" 2>/dev/null
 }
 
+collect_memory_metrics() {
+    local -n status_fields_ref=$1 stat_fields_ref=$2 memory_ref=$3
+    local pair key status_key value
+
+    memory_ref=()
+    # /proc/PID/status reports memory sizes in kB (1024-byte units).
+    for pair in virtual_kib:VmSize resident_kib:VmRSS \
+        peak_virtual_kib:VmPeak peak_resident_kib:VmHWM \
+        anon_rss_kib:RssAnon file_rss_kib:RssFile \
+        shmem_rss_kib:RssShmem swap_kib:VmSwap; do
+        key=${pair%%:*}
+        status_key=${pair#*:}
+        value=${status_fields_ref[$status_key]:-}
+        memory_ref[$key]=
+        if [[ $value =~ ^[[:blank:]]*([0-9]+)[[:blank:]]+kB[[:blank:]]*$ ]]; then
+            memory_ref[$key]=${BASH_REMATCH[1]}
+        fi
+    done
+
+    # Fields 10 and 12 of /proc/PID/stat exclude waited-for child faults.
+    memory_ref[minor_faults]="${stat_fields_ref[7]:-}"
+    memory_ref[major_faults]="${stat_fields_ref[9]:-}"
+    for key in minor_faults major_faults; do
+        [[ ${memory_ref[$key]} =~ ^[0-9]+$ ]] || memory_ref[$key]=
+    done
+}
+
 collect_process_snapshot() {
     local pid=$1
     local -n identity_ref=$2 scheduling_ref=$3
@@ -79,7 +106,8 @@ collect_process_snapshot() {
 
         case "$key" in
             Name|State|Tgid|Pid|PPid|Uid|Threads|\
-            voluntary_ctxt_switches|nonvoluntary_ctxt_switches|Cpus_allowed_list)
+            voluntary_ctxt_switches|nonvoluntary_ctxt_switches|Cpus_allowed_list|\
+            VmSize|VmRSS|VmPeak|VmHWM|RssAnon|RssFile|RssShmem|VmSwap)
                 fields["$key"]=${value#$'\t'}
                 ;;
         esac
@@ -121,6 +149,8 @@ collect_process_snapshot() {
     if [[ ! ${scheduling_ref[allowed_cpus]} =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
         scheduling_ref[allowed_cpus]=
     fi
+
+    collect_memory_metrics fields stat_fields "$4"
 
     if ! start_after=$(read_process_starttime "$pid"); then
         fail 1 "Unable to verify process identity for PID $pid"
@@ -203,6 +233,22 @@ render_scheduling() {
     printf 'Allowed CPUs (leader): %s\n' "${scheduling_ref[allowed_cpus]:-Unavailable}"
 }
 
+render_memory() {
+    local -n memory_ref=$1
+
+    printf '\n[MEMORY]\n'
+    printf 'Virtual memory (KiB): %s\n' "${memory_ref[virtual_kib]:-Unavailable}"
+    printf 'Resident memory (KiB): %s\n' "${memory_ref[resident_kib]:-Unavailable}"
+    printf 'Peak virtual memory (KiB): %s\n' "${memory_ref[peak_virtual_kib]:-Unavailable}"
+    printf 'Peak resident memory (KiB): %s\n' "${memory_ref[peak_resident_kib]:-Unavailable}"
+    printf 'Anonymous resident memory (KiB): %s\n' "${memory_ref[anon_rss_kib]:-Unavailable}"
+    printf 'File-backed resident memory (KiB): %s\n' "${memory_ref[file_rss_kib]:-Unavailable}"
+    printf 'Shmem resident memory (KiB): %s\n' "${memory_ref[shmem_rss_kib]:-Unavailable}"
+    printf 'Anonymous private swap (KiB): %s\n' "${memory_ref[swap_kib]:-Unavailable}"
+    printf 'Minor page faults: %s\n' "${memory_ref[minor_faults]:-Unavailable}"
+    printf 'Major page faults: %s\n' "${memory_ref[major_faults]:-Unavailable}"
+}
+
 render_diagnostic_findings() {
     local -n findings_ref=$1
     local code severity message
@@ -222,14 +268,15 @@ render_diagnostic_findings() {
 
 report_process() {
     local pid=$1
-    local -A identity=() scheduling=()
+    local -A identity=() scheduling=() memory=()
     local -a findings=()
 
-    collect_process_snapshot "$pid" identity scheduling
+    collect_process_snapshot "$pid" identity scheduling memory
     collect_state_findings "${identity[state_code]}" findings
 
     render_process_identity identity
     render_scheduling scheduling
+    render_memory memory
     render_diagnostic_findings findings
 }
 

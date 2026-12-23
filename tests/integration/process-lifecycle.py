@@ -52,6 +52,9 @@ class ProcessLifecycleTests(unittest.TestCase):
             self.assert_successful_report(result, "Z (zombie)")
             self.assertIn("[INFO] PROCESS_ZOMBIE:", result.stdout)
             self.assertNotIn("PROCESS_STOPPED", result.stdout)
+            self.assertIn("Virtual memory (KiB): Unavailable\n", result.stdout)
+            self.assertIn("Resident memory (KiB): Unavailable\n", result.stdout)
+            self.assertRegex(result.stdout, r"(?m)^Minor page faults: [0-9]+$")
         finally:
             waited_pid, status = os.waitpid(child_pid, 0)
 
