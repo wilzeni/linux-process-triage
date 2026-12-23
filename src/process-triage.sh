@@ -154,6 +154,122 @@ collect_fd_metrics() {
     done
 }
 
+read_process_task_entries() {
+    find "/proc/$1/task" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null
+}
+
+read_task_stat() {
+    cat -- "/proc/$1/task/$2/stat" 2>/dev/null
+}
+
+read_task_wchan() {
+    cat -- "/proc/$1/task/$2/wchan" 2>/dev/null
+}
+
+collect_wait_channel() {
+    local pid=$1 tid=$2 raw_channel
+    local channel_pattern='^[a-zA-Z0-9_.$-]+$'
+    local -n channel_out=$3
+
+    channel_out=Unavailable
+    if raw_channel=$(read_task_wchan "$pid" "$tid"); then
+        if [[ $raw_channel == 0 ]]; then
+            # Zero may mean a running task or a symbol that is not exposed.
+            channel_out='Not reported'
+        elif [[ $raw_channel =~ ^[a-zA-Z0-9_.$-]+$ ]]; then
+            channel_out=$raw_channel
+        fi
+    fi
+}
+
+collect_wait_metrics() {
+    local pid=$1 leader_state=$2
+    local -n wait_ref=$3 thread_rows_ref=$4
+    local entries tid task_stat state channel starttime leader_channel
+    local -i enumerated=0 sampled=0 unavailable=0 omitted=0 d_count=0
+    local -r sample_limit=64
+    local -a tids=() task_fields=() verify_fields=()
+    local -A seen_tids=()
+
+    collect_wait_channel "$pid" "$pid" leader_channel
+    wait_ref=(
+        [leader_state]="$leader_state"
+        [leader_wchan]="$leader_channel"
+        [scan]=Unavailable [sample_limit]="$sample_limit"
+        [enumerated]= [sampled]= [unavailable]= [omitted]= [d_count]=
+    )
+    thread_rows_ref=()
+
+    if ! entries=$(read_process_task_entries "$pid"); then
+        return 0
+    fi
+
+    # Bound the per-thread reads, but count and validate every directory entry.
+    if [[ -n $entries ]]; then
+        while IFS= read -r tid; do
+            if [[ ! $tid =~ ^[1-9][0-9]*$ || -n ${seen_tids[$tid]+present} ]]; then
+                return 0
+            fi
+            seen_tids[$tid]=1
+            ((enumerated += 1))
+            if (( enumerated <= sample_limit )); then
+                tids+=("$tid")
+            else
+                ((omitted += 1))
+            fi
+        done <<< "$entries"
+    fi
+
+    for tid in "${tids[@]}"; do
+        if [[ $tid == "$pid" ]]; then
+            # Leader identity is verified by the outer process snapshot.
+            state=$leader_state
+            channel=$leader_channel
+        else
+            state=Unavailable
+            channel=Unavailable
+            if task_stat=$(read_task_stat "$pid" "$tid") &&
+               parse_process_stat_fields "$tid" "$task_stat" task_fields &&
+               [[ ${task_fields[0]:-} =~ ^[A-Za-z]$ ]]; then
+                starttime=${task_fields[19]}
+                collect_wait_channel "$pid" "$tid" channel
+
+                # Do not combine evidence from a disappearing or reused TID.
+                if task_stat=$(read_task_stat "$pid" "$tid") &&
+                   parse_process_stat_fields "$tid" "$task_stat" verify_fields &&
+                   [[ ${verify_fields[19]} == "$starttime" ]]; then
+                    state=${task_fields[0]}
+                else
+                    channel=Unavailable
+                fi
+            fi
+        fi
+
+        if [[ $state =~ ^[A-Za-z]$ ]]; then
+            ((sampled += 1))
+            if [[ $state == D ]]; then
+                ((d_count += 1))
+            fi
+        else
+            state=Unavailable
+            channel=Unavailable
+            ((unavailable += 1))
+        fi
+        thread_rows_ref+=("$tid|$state|$channel")
+    done
+
+    wait_ref[enumerated]=$enumerated
+    wait_ref[sampled]=$sampled
+    wait_ref[unavailable]=$unavailable
+    wait_ref[omitted]=$omitted
+    wait_ref[d_count]=$d_count
+    if (( unavailable > 0 || omitted > 0 )) || [[ -z ${seen_tids[$pid]+present} ]]; then
+        wait_ref[scan]=Partial
+    else
+        wait_ref[scan]=Complete
+    fi
+}
+
 collect_process_snapshot() {
     local pid=$1
     local -n identity_ref=$2 scheduling_ref=$3
@@ -225,6 +341,7 @@ collect_process_snapshot() {
 
     collect_memory_metrics fields stat_fields "$4"
     collect_fd_metrics "$pid" "$5"
+    collect_wait_metrics "$pid" "${fields[State]:0:1}" "$6" "$7"
 
     if ! start_after=$(read_process_starttime "$pid"); then
         fail 1 "Unable to verify process identity for PID $pid"
@@ -267,6 +384,14 @@ collect_fd_findings() {
     esac
 }
 
+collect_wait_findings() {
+    local -n wait_metrics_ref=$1 findings_ref=$2
+
+    if [[ ${wait_metrics_ref[leader_state]} == D || ${wait_metrics_ref[d_count]:-0} != 0 ]]; then
+        findings_ref+=(THREAD_UNINTERRUPTIBLE_SLEEP)
+    fi
+}
+
 describe_finding() {
     local code=$1
     local -n severity_ref=$2 message_ref=$3
@@ -287,6 +412,10 @@ describe_finding() {
         FD_LIMIT_NEAR)
             severity_ref=WARNING
             message_ref="At least 90% of descriptor numbers below the soft limit are occupied."
+            ;;
+        THREAD_UNINTERRUPTIBLE_SLEEP)
+            severity_ref=WARNING
+            message_ref="An observed thread is in uninterruptible sleep; investigate if persistent."
             ;;
         *)
             fail 1 "Unknown finding code: $code"
@@ -371,6 +500,27 @@ render_fd_metrics() {
     esac
 }
 
+render_wait_metrics() {
+    local -n wait_ref=$1 thread_rows_ref=$2
+    local row tid state channel
+
+    printf '\n[WAIT STATE]\n'
+    printf 'Leader state: %s\n' "${wait_ref[leader_state]:-Unavailable}"
+    printf 'Leader wait channel: %s\n' "${wait_ref[leader_wchan]}"
+    printf 'Thread state scan: %s\n' "${wait_ref[scan]}"
+    printf 'Thread sample limit: %s\n' "${wait_ref[sample_limit]}"
+    printf 'Thread entries enumerated: %s\n' "${wait_ref[enumerated]:-Unavailable}"
+    printf 'Threads sampled: %s\n' "${wait_ref[sampled]:-Unavailable}"
+    printf 'Threads unavailable: %s\n' "${wait_ref[unavailable]:-Unavailable}"
+    printf 'Threads omitted: %s\n' "${wait_ref[omitted]:-Unavailable}"
+    printf 'Sampled threads in D state: %s\n' "${wait_ref[d_count]:-Unavailable}"
+
+    for row in "${thread_rows_ref[@]}"; do
+        IFS='|' read -r tid state channel <<< "$row"
+        printf 'Thread %s: %s | %s\n' "$tid" "$state" "$channel"
+    done
+}
+
 render_diagnostic_findings() {
     local -n findings_ref=$1
     local code severity message
@@ -390,19 +540,21 @@ render_diagnostic_findings() {
 
 report_process() {
     local pid=$1
-    local -A identity=() scheduling=() memory=() descriptors=()
-    local -a findings=()
+    local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=()
+    local -a findings=() thread_rows=()
 
-    collect_process_snapshot "$pid" identity scheduling memory descriptors
+    collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows
     collect_state_findings "${identity[state_code]}" findings
     if [[ ${identity[state_code]} != Z ]]; then
         collect_fd_findings descriptors findings
     fi
+    collect_wait_findings wait_metrics findings
 
     render_process_identity identity
     render_scheduling scheduling
     render_memory memory
     render_fd_metrics descriptors
+    render_wait_metrics wait_metrics thread_rows
     render_diagnostic_findings findings
 }
 

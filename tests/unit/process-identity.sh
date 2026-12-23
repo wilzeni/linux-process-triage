@@ -11,12 +11,13 @@ TEST_DIR=$(mktemp -d)
 STDOUT_FILE="$TEST_DIR/stdout"
 STDERR_FILE="$TEST_DIR/stderr"
 MARKER_FILE="$TEST_DIR/status-read"
+THREAD_MARKER_FILE="$TEST_DIR/thread-wchan-read"
 
 passed=0
 failed=0
 
 cleanup() {
-    rm -f -- "$STDOUT_FILE" "$STDERR_FILE" "$MARKER_FILE"
+    rm -f -- "$STDOUT_FILE" "$STDERR_FILE" "$MARKER_FILE" "$THREAD_MARKER_FILE"
     rmdir -- "$TEST_DIR" 2>/dev/null || true
 }
 
@@ -60,14 +61,15 @@ run_case() {
 
 make_stat() {
     local name=$1 starttime=$2 minor=${3:-37} major=${4:-2}
-    printf '123 (%s) S 1 123 123 0 -1 4194304 %s 0 %s 0 10 2 0 0 20 0 1 0 %s 4096 1 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0\n' \
-        "$name" "$minor" "$major" "$starttime"
+    local task_id=${5:-123} state=${6:-S}
+    printf '%s (%s) %s 1 123 123 0 -1 4194304 %s 0 %s 0 10 2 0 0 20 0 1 0 %s 4096 1 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0\n' \
+        "$task_id" "$name" "$state" "$minor" "$major" "$starttime"
 }
 
 mock_collect_identity() {
     local scenario=$1
 
-    rm -f -- "$MARKER_FILE"
+    rm -f -- "$MARKER_FILE" "$THREAD_MARKER_FILE"
 
     # A marker records when status has been read. A filesystem marker is
     # required because command substitutions run in separate subshells.
@@ -107,13 +109,20 @@ mock_collect_identity() {
             zombie) printf 'State:\tZ (zombie)\n' ;;
             stopped) printf 'State:\tT (stopped)\n' ;;
             traced) printf 'State:\tt (tracing stop)\n' ;;
+            leader_d|leader_d_no_tasks) printf 'State:\tD (disk sleep)\n' ;;
             *) printf 'State:\tS (sleeping)\n' ;;
         esac
         printf 'Tgid:\t123\nPid:\t123\nPPid:\t1\n'
         printf 'Uid:\t1000\t1000\t1000\t1000\n'
 
         if [[ $scenario != missing_field ]]; then
-            printf 'Threads:\t1\n'
+            case "$scenario" in
+                multithread) printf 'Threads:\t3\n' ;;
+                worker_d|thread_disappeared|thread_reused|thread_unreadable)
+                    printf 'Threads:\t2\n' ;;
+                thread_cap) printf 'Threads:\t65\n' ;;
+                *) printf 'Threads:\t1\n' ;;
+            esac
         fi
         if [[ $scenario != missing_scheduling ]]; then
             printf 'voluntary_ctxt_switches:\t100\n'
@@ -172,6 +181,59 @@ mock_collect_identity() {
             sparse) printf '0\n1\n2\n100\n' ;;
             *) printf '0\n1\n2\n' ;;
         esac
+    }
+
+    read_process_task_entries() {
+        local tid
+        case "$scenario" in
+            tasks_unavailable|leader_d_no_tasks) return 1 ;;
+            tasks_partial) printf '123\n'; return 1 ;;
+            tasks_malformed) printf '123\nbad\n' ;;
+            tasks_duplicate) printf '123\n123\n' ;;
+            tasks_empty) return 0 ;;
+            multithread) printf '123\n124\n125\n' ;;
+            worker_d|thread_disappeared|thread_reused|thread_unreadable)
+                printf '123\n124\n' ;;
+            thread_cap)
+                for ((tid=123; tid<188; tid++)); do printf '%s\n' "$tid"; done ;;
+            *) printf '123\n' ;;
+        esac
+    }
+
+    read_task_stat() {
+        local tid=$2 start=123456 state=S
+        if [[ $tid == 124 ]]; then
+            case "$scenario" in
+                worker_d) state=D ;;
+                thread_unreadable) return 1 ;;
+                thread_disappeared)
+                    [[ ! -f $THREAD_MARKER_FILE ]] || return 1 ;;
+                thread_reused)
+                    [[ ! -f $THREAD_MARKER_FILE ]] || start=123457 ;;
+            esac
+        fi
+        make_stat fixture "$start" 37 2 "$tid" "$state"
+    }
+
+    read_task_wchan() {
+        local tid=$2
+        if [[ $tid == 123 ]]; then
+            case "$scenario" in
+                wchan_zero|zombie|stopped|traced) printf '0\n' ;;
+                wchan_unavailable) return 1 ;;
+                wchan_invalid) printf 'bad channel\n' ;;
+                *) printf 'futex_do_wait\n' ;;
+            esac
+        elif [[ $tid == 124 ]]; then
+            : > "$THREAD_MARKER_FILE"
+            if [[ $scenario == worker_d ]]; then
+                printf 'io_schedule\n'
+            else
+                printf 'pipe_read\n'
+            fi
+        else
+            printf 'unix_stream_data_wait\n'
+        fi
     }
 
     report_process 123
@@ -259,6 +321,37 @@ run_case "exhausted utilization" 0 '^Utilization: 100\.00%$' '' mock_collect_ide
 run_case "exhausted available numbers" 0 '^Available descriptor numbers: 0$' '' mock_collect_identity exhausted
 run_case "exhausted finding" 0 '^\[WARNING\] FD_LIMIT_REACHED:' '' mock_collect_identity exhausted
 run_case "unreadable descriptors no false alert" 0 '^No diagnostic findings\.$' '' mock_collect_identity fds_unavailable
+
+run_case "leader wait state" 0 '^Leader state: S$' '' mock_collect_identity stable
+run_case "leader wait channel" 0 '^Leader wait channel: futex_do_wait$' '' mock_collect_identity stable
+run_case "zero wait channel is not proof of running" 0 '^Leader wait channel: Not reported$' '' mock_collect_identity wchan_zero
+run_case "unreadable wait channel" 0 '^Leader wait channel: Unavailable$' '' mock_collect_identity wchan_unavailable
+run_case "invalid wait channel" 0 '^Leader wait channel: Unavailable$' '' mock_collect_identity wchan_invalid
+run_case "single leader thread" 0 '^Thread 123: S \| futex_do_wait$' '' mock_collect_identity stable
+run_case "different worker wait channel" 0 '^Thread 124: S \| pipe_read$' '' mock_collect_identity multithread
+run_case "socket worker wait channel" 0 '^Thread 125: S \| unix_stream_data_wait$' '' mock_collect_identity multithread
+run_case "thread total" 0 '^Thread entries enumerated: 3$' '' mock_collect_identity multithread
+run_case "thread sample count" 0 '^Threads sampled: 3$' '' mock_collect_identity multithread
+run_case "complete thread scan" 0 '^Thread state scan: Complete$' '' mock_collect_identity multithread
+run_case "no alarm for interruptible sleep" 0 '^No diagnostic findings\.$' '' mock_collect_identity multithread
+run_case "leader D finding" 0 '^\[WARNING\] THREAD_UNINTERRUPTIBLE_SLEEP:' '' mock_collect_identity leader_d
+run_case "leader D with unreadable task directory" 0 '^\[WARNING\] THREAD_UNINTERRUPTIBLE_SLEEP:' '' mock_collect_identity leader_d_no_tasks
+run_case "nonleader D finding" 0 '^\[WARNING\] THREAD_UNINTERRUPTIBLE_SLEEP:' '' mock_collect_identity worker_d
+run_case "nonleader D row" 0 '^Thread 124: D \| io_schedule$' '' mock_collect_identity worker_d
+run_case "D sample count" 0 '^Sampled threads in D state: 1$' '' mock_collect_identity worker_d
+run_case "unreadable task directory" 0 '^Thread state scan: Unavailable$' '' mock_collect_identity tasks_unavailable
+run_case "failed task listing discarded" 0 '^Thread entries enumerated: Unavailable$' '' mock_collect_identity tasks_partial
+run_case "malformed task list discarded" 0 '^Thread state scan: Unavailable$' '' mock_collect_identity tasks_malformed
+run_case "duplicate task entries discarded" 0 '^Thread state scan: Unavailable$' '' mock_collect_identity tasks_duplicate
+run_case "empty task list is partial" 0 '^Thread state scan: Partial$' '' mock_collect_identity tasks_empty
+run_case "unreadable thread state" 0 '^Thread 124: Unavailable \| Unavailable$' '' mock_collect_identity thread_unreadable
+run_case "disappearing thread state discarded" 0 '^Thread 124: Unavailable \| Unavailable$' '' mock_collect_identity thread_disappeared
+run_case "reused TID evidence discarded" 0 '^Thread 124: Unavailable \| Unavailable$' '' mock_collect_identity thread_reused
+run_case "failed task read tracked" 0 '^Threads unavailable: 1$' '' mock_collect_identity thread_reused
+run_case "partial thread state scan" 0 '^Thread state scan: Partial$' '' mock_collect_identity thread_reused
+run_case "thread sample cap" 0 '^Threads sampled: 64$' '' mock_collect_identity thread_cap
+run_case "threads omitted by cap" 0 '^Threads omitted: 1$' '' mock_collect_identity thread_cap
+run_case "capped sample not complete" 0 '^Thread state scan: Partial$' '' mock_collect_identity thread_cap
 
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
