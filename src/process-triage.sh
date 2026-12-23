@@ -81,6 +81,79 @@ collect_memory_metrics() {
     done
 }
 
+read_process_limits() {
+    cat -- "/proc/$1/limits" 2>/dev/null
+}
+
+read_process_fd_entries() {
+    # Enumerate names only; never read or dereference descriptor targets.
+    find "/proc/$1/fd" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null
+}
+
+collect_fd_metrics() {
+    local pid=$1
+    local -n fd_ref=$2
+    local limits line summary total below above available utilization condition key
+    local limit_pattern='^Max[[:blank:]]+open[[:blank:]]+files[[:blank:]]+(0|[1-9][0-9]*|unlimited)[[:blank:]]+(0|[1-9][0-9]*|unlimited)[[:blank:]]+files[[:blank:]]*$'
+
+    fd_ref=(
+        [open_count]= [soft_limit]= [hard_limit]=
+        [below_limit]= [above_limit]= [available]= [utilization]= [condition]=
+    )
+
+    if limits=$(read_process_limits "$pid"); then
+        while IFS= read -r line; do
+            if [[ $line =~ $limit_pattern ]]; then
+                fd_ref[soft_limit]=${BASH_REMATCH[1]}
+                fd_ref[hard_limit]=${BASH_REMATCH[2]}
+                break
+            fi
+        done <<< "$limits"
+    fi
+
+    # Stream directory entries. A failed listing must not look like zero FDs.
+    # Only numbers below a finite soft limit consume newly allocatable slots.
+    if ! summary=$(
+        read_process_fd_entries "$pid" |
+            LC_ALL=C awk -v limit="${fd_ref[soft_limit]}" '
+                BEGIN { finite = (limit ~ /^(0|[1-9][0-9]*)$/) }
+                $0 !~ /^(0|[1-9][0-9]*)$/ { invalid = 1; next }
+                {
+                    total++
+                    if (finite && ($0 + 0) < (limit + 0)) below++
+                }
+                END {
+                    if (invalid) exit 1
+                    printf "%.0f", total
+                    if (!finite || below > limit + 0) {
+                        print " - - - - -"
+                        exit
+                    }
+                    available = (limit + 0) - below
+                    printf " %.0f %.0f %.0f ", below, total - below, available
+                    if (limit + 0 > 0) printf "%.2f ", below * 100 / limit
+                    else printf "- "
+                    if (available == 0) print "reached"
+                    else if (below * 10 >= limit * 9) print "near"
+                    else print "ok"
+                }
+            '
+    ); then
+        return 0
+    fi
+
+    read -r total below above available utilization condition <<< "$summary"
+    fd_ref[open_count]=$total
+    fd_ref[below_limit]=$below
+    fd_ref[above_limit]=$above
+    fd_ref[available]=$available
+    fd_ref[utilization]=$utilization
+    fd_ref[condition]=$condition
+    for key in below_limit above_limit available utilization condition; do
+        [[ ${fd_ref[$key]} != - ]] || fd_ref[$key]=
+    done
+}
+
 collect_process_snapshot() {
     local pid=$1
     local -n identity_ref=$2 scheduling_ref=$3
@@ -151,6 +224,7 @@ collect_process_snapshot() {
     fi
 
     collect_memory_metrics fields stat_fields "$4"
+    collect_fd_metrics "$pid" "$5"
 
     if ! start_after=$(read_process_starttime "$pid"); then
         fail 1 "Unable to verify process identity for PID $pid"
@@ -184,6 +258,15 @@ collect_state_findings() {
     esac
 }
 
+collect_fd_findings() {
+    local -n fd_metrics_ref=$1 findings_ref=$2
+
+    case "${fd_metrics_ref[condition]}" in
+        reached) findings_ref+=(FD_LIMIT_REACHED) ;;
+        near) findings_ref+=(FD_LIMIT_NEAR) ;;
+    esac
+}
+
 describe_finding() {
     local code=$1
     local -n severity_ref=$2 message_ref=$3
@@ -196,6 +279,14 @@ describe_finding() {
         PROCESS_STOPPED)
             severity_ref=INFO
             message_ref="Process is stopped; confirm whether suspension is intentional."
+            ;;
+        FD_LIMIT_REACHED)
+            severity_ref=WARNING
+            message_ref="No descriptor numbers are available below the observed soft limit."
+            ;;
+        FD_LIMIT_NEAR)
+            severity_ref=WARNING
+            message_ref="At least 90% of descriptor numbers below the soft limit are occupied."
             ;;
         *)
             fail 1 "Unknown finding code: $code"
@@ -249,6 +340,37 @@ render_memory() {
     printf 'Major page faults: %s\n' "${memory_ref[major_faults]:-Unavailable}"
 }
 
+render_fd_metrics() {
+    local -n fd_ref=$1
+    local derived_missing=Unavailable utilization_missing=Unavailable
+
+    if [[ ${fd_ref[soft_limit]} == unlimited ]]; then
+        derived_missing='Not applicable'
+        utilization_missing='Not applicable'
+    elif [[ ${fd_ref[soft_limit]} == 0 ]]; then
+        utilization_missing='Not applicable'
+    fi
+
+    printf '\n[FILE DESCRIPTORS]\n'
+    printf 'Open descriptors: %s\n' "${fd_ref[open_count]:-Unavailable}"
+    printf 'Soft limit: %s\n' "${fd_ref[soft_limit]:-Unavailable}"
+    printf 'Hard limit: %s\n' "${fd_ref[hard_limit]:-Unavailable}"
+    printf 'Descriptors below soft limit: %s\n' "${fd_ref[below_limit]:-$derived_missing}"
+    printf 'Descriptors at or above soft limit: %s\n' "${fd_ref[above_limit]:-$derived_missing}"
+    printf 'Available descriptor numbers: %s\n' "${fd_ref[available]:-$derived_missing}"
+    if [[ -n ${fd_ref[utilization]} ]]; then
+        printf 'Utilization: %s%%\n' "${fd_ref[utilization]}"
+    else
+        printf 'Utilization: %s\n' "$utilization_missing"
+    fi
+
+    case "${fd_ref[condition]}" in
+        reached|near) printf 'Status: WARNING\n' ;;
+        ok) printf 'Status: OK\n' ;;
+        *) printf 'Status: %s\n' "$derived_missing" ;;
+    esac
+}
+
 render_diagnostic_findings() {
     local -n findings_ref=$1
     local code severity message
@@ -256,7 +378,7 @@ render_diagnostic_findings() {
     printf '\n[DIAGNOSTIC FINDINGS]\n'
 
     if (( ${#findings_ref[@]} == 0 )); then
-        printf 'No state-based findings.\n'
+        printf 'No diagnostic findings.\n'
         return 0
     fi
 
@@ -268,15 +390,19 @@ render_diagnostic_findings() {
 
 report_process() {
     local pid=$1
-    local -A identity=() scheduling=() memory=()
+    local -A identity=() scheduling=() memory=() descriptors=()
     local -a findings=()
 
-    collect_process_snapshot "$pid" identity scheduling memory
+    collect_process_snapshot "$pid" identity scheduling memory descriptors
     collect_state_findings "${identity[state_code]}" findings
+    if [[ ${identity[state_code]} != Z ]]; then
+        collect_fd_findings descriptors findings
+    fi
 
     render_process_identity identity
     render_scheduling scheduling
     render_memory memory
+    render_fd_metrics descriptors
     render_diagnostic_findings findings
 }
 

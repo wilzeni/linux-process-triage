@@ -68,7 +68,7 @@ class ProcessLifecycleTests(unittest.TestCase):
             wait_for_state(process.pid, "S")
             initial = run_cli(process.pid)
             self.assert_successful_report(initial, "S (sleeping)")
-            self.assertIn("No state-based findings.", initial.stdout)
+            self.assertIn("No diagnostic findings.", initial.stdout)
 
             process.send_signal(signal.SIGSTOP)
             wait_for_state(process.pid, "T")
@@ -81,7 +81,7 @@ class ProcessLifecycleTests(unittest.TestCase):
             wait_for_state(process.pid, "S")
             resumed = run_cli(process.pid)
             self.assert_successful_report(resumed, "S (sleeping)")
-            self.assertIn("No state-based findings.", resumed.stdout)
+            self.assertIn("No diagnostic findings.", resumed.stdout)
             self.assertNotIn("PROCESS_STOPPED", resumed.stdout)
         finally:
             if process.poll() is None:

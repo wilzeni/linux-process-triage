@@ -141,6 +141,39 @@ mock_collect_identity() {
         esac
     }
 
+    read_process_limits() {
+        local soft=64 hard=524288
+        case "$scenario" in
+            limits_unavailable) return 1 ;;
+            malformed_limits)
+                printf 'Max open files bad 524288 files\n'
+                return 0
+                ;;
+            near|exhausted) soft=10 ;;
+            below_threshold) soft=100 ;;
+            sparse) soft=4 ;;
+            zero_limit) soft=0 ;;
+            unlimited) soft=unlimited; hard=unlimited ;;
+        esac
+        printf 'Max processes 100 100 processes\n'
+        printf 'Max open files    %s    %s    files\n' "$soft" "$hard"
+    }
+
+    read_process_fd_entries() {
+        local fd
+        case "$scenario" in
+            zombie|empty_fds) return 0 ;;
+            fds_unavailable) return 1 ;;
+            partial_fds) printf '0\n1\n'; return 1 ;;
+            malformed_fds) printf '0\nnot-a-descriptor\n' ;;
+            near) for ((fd=0; fd<9; fd++)); do printf '%s\n' "$fd"; done ;;
+            exhausted) for ((fd=0; fd<10; fd++)); do printf '%s\n' "$fd"; done ;;
+            below_threshold) for ((fd=0; fd<89; fd++)); do printf '%s\n' "$fd"; done ;;
+            sparse) printf '0\n1\n2\n100\n' ;;
+            *) printf '0\n1\n2\n' ;;
+        esac
+    }
+
     report_process 123
 }
 
@@ -160,10 +193,10 @@ run_case "initial starttime unavailable" 1 '' '^Error: Unable to read process st
 run_case "status unavailable" 1 '' '^Error: Unable to read process status for PID 123$' mock_collect_identity status_unavailable
 run_case "required status field missing" 1 '' '^Error: Missing process status field: Threads$' mock_collect_identity missing_field
 
-run_case "sleeping process has no state finding" 0 '^No state-based findings\.$' '' mock_collect_identity stable
+run_case "sleeping process has no state finding" 0 '^No diagnostic findings\.$' '' mock_collect_identity stable
 run_case "zombie finding" 0 '^\[INFO\] PROCESS_ZOMBIE:' '' mock_collect_identity zombie
 run_case "stopped process finding" 0 '^\[INFO\] PROCESS_STOPPED:' '' mock_collect_identity stopped
-run_case "trace stop is distinct from signal stop" 0 '^No state-based findings\.$' '' mock_collect_identity traced
+run_case "trace stop is distinct from signal stop" 0 '^No diagnostic findings\.$' '' mock_collect_identity traced
 
 run_case "user CPU ticks" 0 '^User CPU ticks: 10$' '' mock_collect_identity stable
 run_case "system CPU ticks" 0 '^System CPU ticks: 2$' '' mock_collect_identity stable
@@ -192,6 +225,40 @@ run_case "invalid memory unit" 0 '^Resident memory \(KiB\): Unavailable$' '' moc
 run_case "trailing memory value" 0 '^Anonymous private swap \(KiB\): Unavailable$' '' mock_collect_identity malformed_memory
 run_case "invalid minor faults" 0 '^Minor page faults: Unavailable$' '' mock_collect_identity malformed_faults
 run_case "negative major faults" 0 '^Major page faults: Unavailable$' '' mock_collect_identity malformed_faults
+
+run_case "open descriptors" 0 '^Open descriptors: 3$' '' mock_collect_identity stable
+run_case "open file soft limit" 0 '^Soft limit: 64$' '' mock_collect_identity stable
+run_case "open file hard limit" 0 '^Hard limit: 524288$' '' mock_collect_identity stable
+run_case "descriptor utilization" 0 '^Utilization: 4\.69%$' '' mock_collect_identity stable
+run_case "available descriptor numbers" 0 '^Available descriptor numbers: 61$' '' mock_collect_identity stable
+run_case "healthy descriptor status" 0 '^Status: OK$' '' mock_collect_identity stable
+run_case "empty directory is zero descriptors" 0 '^Open descriptors: 0$' '' mock_collect_identity empty_fds
+run_case "zero utilization" 0 '^Utilization: 0\.00%$' '' mock_collect_identity empty_fds
+run_case "unreadable directory" 0 '^Open descriptors: Unavailable$' '' mock_collect_identity fds_unavailable
+run_case "partial directory listing discarded" 0 '^Open descriptors: Unavailable$' '' mock_collect_identity partial_fds
+run_case "malformed directory listing discarded" 0 '^Open descriptors: Unavailable$' '' mock_collect_identity malformed_fds
+run_case "unreadable limits retain count" 0 '^Open descriptors: 3$' '' mock_collect_identity limits_unavailable
+run_case "unreadable limits" 0 '^Soft limit: Unavailable$' '' mock_collect_identity limits_unavailable
+run_case "malformed limits" 0 '^Soft limit: Unavailable$' '' mock_collect_identity malformed_limits
+run_case "missing limit means unknown utilization" 0 '^Utilization: Unavailable$' '' mock_collect_identity limits_unavailable
+run_case "unlimited soft limit" 0 '^Soft limit: unlimited$' '' mock_collect_identity unlimited
+run_case "unlimited utilization not applicable" 0 '^Utilization: Not applicable$' '' mock_collect_identity unlimited
+run_case "zero limit utilization not applicable" 0 '^Utilization: Not applicable$' '' mock_collect_identity zero_limit
+run_case "zero limit has no allocatable numbers" 0 '^Available descriptor numbers: 0$' '' mock_collect_identity zero_limit
+run_case "zero limit warning" 0 '^\[WARNING\] FD_LIMIT_REACHED:' '' mock_collect_identity zero_limit
+run_case "sparse descriptor count" 0 '^Open descriptors: 4$' '' mock_collect_identity sparse
+run_case "sparse entries below limit" 0 '^Descriptors below soft limit: 3$' '' mock_collect_identity sparse
+run_case "sparse entries above limit" 0 '^Descriptors at or above soft limit: 1$' '' mock_collect_identity sparse
+run_case "sparse available slot" 0 '^Available descriptor numbers: 1$' '' mock_collect_identity sparse
+run_case "sparse utilization" 0 '^Utilization: 75\.00%$' '' mock_collect_identity sparse
+run_case "sparse no false alert" 0 '^No diagnostic findings\.$' '' mock_collect_identity sparse
+run_case "below warning threshold" 0 '^No diagnostic findings\.$' '' mock_collect_identity below_threshold
+run_case "near limit utilization" 0 '^Utilization: 90\.00%$' '' mock_collect_identity near
+run_case "near limit finding" 0 '^\[WARNING\] FD_LIMIT_NEAR:' '' mock_collect_identity near
+run_case "exhausted utilization" 0 '^Utilization: 100\.00%$' '' mock_collect_identity exhausted
+run_case "exhausted available numbers" 0 '^Available descriptor numbers: 0$' '' mock_collect_identity exhausted
+run_case "exhausted finding" 0 '^\[WARNING\] FD_LIMIT_REACHED:' '' mock_collect_identity exhausted
+run_case "unreadable descriptors no false alert" 0 '^No diagnostic findings\.$' '' mock_collect_identity fds_unavailable
 
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
