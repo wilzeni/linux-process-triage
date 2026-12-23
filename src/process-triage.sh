@@ -154,6 +154,60 @@ collect_fd_metrics() {
     done
 }
 
+normalize_signal_mask() {
+    local raw_mask=$1
+    local -n mask_out=$2
+    local mask_pattern='^[[:blank:]]*([0-9a-fA-F]{16})[[:blank:]]*$'
+
+    mask_out=
+    if [[ $raw_mask =~ $mask_pattern ]]; then
+        mask_out=${BASH_REMATCH[1],,}
+    fi
+}
+
+collect_signal_metrics() {
+    local -n status_fields_ref=$1 signal_ref=$2
+    local pair key status_key mask queue
+    local queue_pattern='^[[:blank:]]*([0-9]+)/([0-9]+)[[:blank:]]*$'
+
+    signal_ref=([queued]= [queue_limit]=)
+    queue=${status_fields_ref[SigQ]:-}
+    if [[ $queue =~ $queue_pattern ]]; then
+        signal_ref[queued]=${BASH_REMATCH[1]}
+        signal_ref[queue_limit]=${BASH_REMATCH[2]}
+    fi
+
+    for pair in leader_pending:SigPnd shared_pending:ShdPnd \
+        leader_blocked:SigBlk ignored:SigIgn caught:SigCgt; do
+        key=${pair%%:*}
+        status_key=${pair#*:}
+        normalize_signal_mask "${status_fields_ref[$status_key]:-}" mask
+        signal_ref[$key]=$mask
+    done
+}
+
+read_task_status() {
+    cat -- "/proc/$1/task/$2/status" 2>/dev/null
+}
+
+collect_task_signal_masks() {
+    local pid=$1 tid=$2 content line key value raw_pending= raw_blocked=
+
+    if content=$(read_task_status "$pid" "$tid"); then
+        while IFS= read -r line; do
+            key=${line%%:*}
+            value=${line#*:}
+            case "$key" in
+                SigPnd) raw_pending=$value ;;
+                SigBlk) raw_blocked=$value ;;
+            esac
+        done <<< "$content"
+    fi
+
+    normalize_signal_mask "$raw_pending" "$3"
+    normalize_signal_mask "$raw_blocked" "$4"
+}
+
 read_process_task_entries() {
     find "/proc/$1/task" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null
 }
@@ -184,8 +238,8 @@ collect_wait_channel() {
 
 collect_wait_metrics() {
     local pid=$1 leader_state=$2
-    local -n wait_ref=$3 thread_rows_ref=$4
-    local entries tid task_stat state channel starttime leader_channel
+    local -n wait_ref=$3 thread_rows_ref=$4 signal_metrics_ref=$5
+    local entries tid task_stat state channel starttime leader_channel pending blocked
     local -i enumerated=0 sampled=0 unavailable=0 omitted=0 d_count=0
     local -r sample_limit=64
     local -a tids=() task_fields=() verify_fields=()
@@ -221,10 +275,14 @@ collect_wait_metrics() {
     fi
 
     for tid in "${tids[@]}"; do
+        pending=
+        blocked=
         if [[ $tid == "$pid" ]]; then
             # Leader identity is verified by the outer process snapshot.
             state=$leader_state
             channel=$leader_channel
+            pending=${signal_metrics_ref[leader_pending]}
+            blocked=${signal_metrics_ref[leader_blocked]}
         else
             state=Unavailable
             channel=Unavailable
@@ -233,6 +291,7 @@ collect_wait_metrics() {
                [[ ${task_fields[0]:-} =~ ^[A-Za-z]$ ]]; then
                 starttime=${task_fields[19]}
                 collect_wait_channel "$pid" "$tid" channel
+                collect_task_signal_masks "$pid" "$tid" pending blocked
 
                 # Do not combine evidence from a disappearing or reused TID.
                 if task_stat=$(read_task_stat "$pid" "$tid") &&
@@ -253,9 +312,11 @@ collect_wait_metrics() {
         else
             state=Unavailable
             channel=Unavailable
+            pending=
+            blocked=
             ((unavailable += 1))
         fi
-        thread_rows_ref+=("$tid|$state|$channel")
+        thread_rows_ref+=("$tid|$state|$channel|${pending:-Unavailable}|${blocked:-Unavailable}")
     done
 
     wait_ref[enumerated]=$enumerated
@@ -296,7 +357,8 @@ collect_process_snapshot() {
         case "$key" in
             Name|State|Tgid|Pid|PPid|Uid|Threads|\
             voluntary_ctxt_switches|nonvoluntary_ctxt_switches|Cpus_allowed_list|\
-            VmSize|VmRSS|VmPeak|VmHWM|RssAnon|RssFile|RssShmem|VmSwap)
+            VmSize|VmRSS|VmPeak|VmHWM|RssAnon|RssFile|RssShmem|VmSwap|\
+            SigQ|SigPnd|ShdPnd|SigBlk|SigIgn|SigCgt)
                 fields["$key"]=${value#$'\t'}
                 ;;
         esac
@@ -341,7 +403,8 @@ collect_process_snapshot() {
 
     collect_memory_metrics fields stat_fields "$4"
     collect_fd_metrics "$pid" "$5"
-    collect_wait_metrics "$pid" "${fields[State]:0:1}" "$6" "$7"
+    collect_signal_metrics fields "$8"
+    collect_wait_metrics "$pid" "${fields[State]:0:1}" "$6" "$7" "$8"
 
     if ! start_after=$(read_process_starttime "$pid"); then
         fail 1 "Unable to verify process identity for PID $pid"
@@ -502,7 +565,7 @@ render_fd_metrics() {
 
 render_wait_metrics() {
     local -n wait_ref=$1 thread_rows_ref=$2
-    local row tid state channel
+    local row tid state channel pending blocked
 
     printf '\n[WAIT STATE]\n'
     printf 'Leader state: %s\n' "${wait_ref[leader_state]:-Unavailable}"
@@ -516,8 +579,77 @@ render_wait_metrics() {
     printf 'Sampled threads in D state: %s\n' "${wait_ref[d_count]:-Unavailable}"
 
     for row in "${thread_rows_ref[@]}"; do
-        IFS='|' read -r tid state channel <<< "$row"
+        IFS='|' read -r tid state channel pending blocked <<< "$row"
         printf 'Thread %s: %s | %s\n' "$tid" "$state" "$channel"
+    done
+}
+
+format_signal_mask() {
+    local mask=$1
+    local -n display_out=$2 cache_ref=$3
+    local offset index digit nibble bit number label names=
+    display_out=Unavailable
+
+    [[ $mask =~ ^[0-9a-f]{16}$ ]] || return 0
+
+    # Decode a nibble at a time; a full 64-bit mask can exceed signed Bash arithmetic.
+    for ((offset=0; offset<${#mask}; offset++)); do
+        index=$(( ${#mask} - offset - 1 ))
+        digit=${mask:index:1}
+        nibble=$((16#$digit))
+        for ((bit=0; bit<4; bit++)); do
+            if (( (nibble & (1 << bit)) != 0 )); then
+                number=$((offset * 4 + bit + 1))
+
+                if [[ -z ${cache_ref[$number]+present} ]]; then
+                    if label=$(kill -l "$number" 2>/dev/null) &&
+                       [[ $label =~ ^[A-Z0-9_+.-]+$ ]]; then
+                        [[ $label == SIG* ]] || label="SIG$label"
+                    else
+                        label="Signal-$number"
+                    fi
+                    cache_ref[$number]=$label
+                fi
+
+                if [[ -n $names ]]; then
+                    names+=", "
+                fi
+                names+=${cache_ref[$number]}
+            fi
+        done
+    done
+
+    display_out="$mask (${names:-None})"
+}
+
+render_signal_metrics() {
+    local -n signal_ref=$1 thread_rows_ref=$2
+    local pair key label display row tid state channel pending blocked
+    local pending_display blocked_display
+    local -A signal_names=()
+
+    printf '\n[SIGNALS]\n'
+    printf 'Queued signals (real UID): %s\n' "${signal_ref[queued]:-Unavailable}"
+    printf 'Signal queue limit (process): %s\n' "${signal_ref[queue_limit]:-Unavailable}"
+
+    for pair in 'leader_pending:Leader pending signals' \
+        'shared_pending:Shared pending signals' \
+        'leader_blocked:Leader blocked signals' \
+        'ignored:Ignored signals (process)' \
+        'caught:Caught signals (process)'; do
+        key=${pair%%:*}
+        label=${pair#*:}
+        format_signal_mask "${signal_ref[$key]}" display signal_names
+        printf '%s: %s\n' "$label" "$display"
+    done
+
+    # The thread rows share the bounded, identity-checked wait state sample.
+    for row in "${thread_rows_ref[@]}"; do
+        IFS='|' read -r tid state channel pending blocked <<< "$row"
+        format_signal_mask "$pending" pending_display signal_names
+        format_signal_mask "$blocked" blocked_display signal_names
+        printf 'Thread %s signals: Pending=%s | Blocked=%s\n' \
+            "$tid" "$pending_display" "$blocked_display"
     done
 }
 
@@ -540,10 +672,10 @@ render_diagnostic_findings() {
 
 report_process() {
     local pid=$1
-    local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=()
+    local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=() signals=()
     local -a findings=() thread_rows=()
 
-    collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows
+    collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows signals
     collect_state_findings "${identity[state_code]}" findings
     if [[ ${identity[state_code]} != Z ]]; then
         collect_fd_findings descriptors findings
@@ -555,6 +687,7 @@ report_process() {
     render_memory memory
     render_fd_metrics descriptors
     render_wait_metrics wait_metrics thread_rows
+    render_signal_metrics signals thread_rows
     render_diagnostic_findings findings
 }
 

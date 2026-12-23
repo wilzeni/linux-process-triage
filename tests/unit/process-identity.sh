@@ -118,7 +118,8 @@ mock_collect_identity() {
         if [[ $scenario != missing_field ]]; then
             case "$scenario" in
                 multithread) printf 'Threads:\t3\n' ;;
-                worker_d|thread_disappeared|thread_reused|thread_unreadable)
+                worker_d|thread_disappeared|thread_reused|thread_unreadable|\
+                thread_signal_unavailable|thread_signal_malformed)
                     printf 'Threads:\t2\n' ;;
                 thread_cap) printf 'Threads:\t65\n' ;;
                 *) printf 'Threads:\t1\n' ;;
@@ -129,6 +130,28 @@ mock_collect_identity() {
             printf 'nonvoluntary_ctxt_switches:\t20\n'
             printf 'Cpus_allowed_list:\t0-1\n'
         fi
+
+        case "$scenario" in
+            signals_missing) ;;
+            signals_malformed)
+                printf 'SigQ:\t1/bad\n'
+                printf 'SigPnd:\t000000000000000g\n'
+                printf 'SigBlk:\tff\n'
+                printf 'SigIgn:\t0000000000000000 trailing\n'
+                ;;
+            *)
+                printf 'SigQ:\t1/14437\n'
+                printf 'SigPnd:\t0000000000000000\n'
+                printf 'ShdPnd:\t0000000000000800\n'
+                case "$scenario" in
+                    signal_high) printf 'SigBlk:\t8000000000000000\n' ;;
+                    signal_uppercase) printf 'SigBlk:\t0000000000000A00\n' ;;
+                    *) printf 'SigBlk:\t0000000000000a00\n' ;;
+                esac
+                printf 'SigIgn:\t0000000000001000\n'
+                printf 'SigCgt:\t0000000000000200\n'
+                ;;
+        esac
 
         case "$scenario" in
             zombie|missing_memory) ;;
@@ -192,7 +215,8 @@ mock_collect_identity() {
             tasks_duplicate) printf '123\n123\n' ;;
             tasks_empty) return 0 ;;
             multithread) printf '123\n124\n125\n' ;;
-            worker_d|thread_disappeared|thread_reused|thread_unreadable)
+            worker_d|thread_disappeared|thread_reused|thread_unreadable|\
+            thread_signal_unavailable|thread_signal_malformed)
                 printf '123\n124\n' ;;
             thread_cap)
                 for ((tid=123; tid<188; tid++)); do printf '%s\n' "$tid"; done ;;
@@ -213,6 +237,20 @@ mock_collect_identity() {
             esac
         fi
         make_stat fixture "$start" 37 2 "$tid" "$state"
+    }
+
+    read_task_status() {
+        case "$scenario" in
+            thread_signal_unavailable) return 1 ;;
+            thread_signal_malformed)
+                printf 'SigPnd:\tbad\n'
+                printf 'SigBlk:\t0000000000000000\n'
+                return 0
+                ;;
+        esac
+
+        printf 'SigPnd:\t0000000000000200\n'
+        printf 'SigBlk:\t0000000000000a00\n'
     }
 
     read_task_wchan() {
@@ -352,6 +390,29 @@ run_case "partial thread state scan" 0 '^Thread state scan: Partial$' '' mock_co
 run_case "thread sample cap" 0 '^Threads sampled: 64$' '' mock_collect_identity thread_cap
 run_case "threads omitted by cap" 0 '^Threads omitted: 1$' '' mock_collect_identity thread_cap
 run_case "capped sample not complete" 0 '^Thread state scan: Partial$' '' mock_collect_identity thread_cap
+
+run_case "signal queue count" 0 '^Queued signals \(real UID\): 1$' '' mock_collect_identity stable
+run_case "signal queue limit" 0 '^Signal queue limit \(process\): 14437$' '' mock_collect_identity stable
+run_case "empty leader pending mask" 0 '^Leader pending signals: 0000000000000000 \(None\)$' '' mock_collect_identity stable
+run_case "process shared pending mask" 0 '^Shared pending signals: 0000000000000800 \(SIGUSR2\)$' '' mock_collect_identity stable
+run_case "leader blocked signal names" 0 '^Leader blocked signals: 0000000000000a00 \(SIGUSR1, SIGUSR2\)$' '' mock_collect_identity stable
+run_case "process ignored signal" 0 '^Ignored signals \(process\): 0000000000001000 \(SIGPIPE\)$' '' mock_collect_identity stable
+run_case "process caught signal" 0 '^Caught signals \(process\): 0000000000000200 \(SIGUSR1\)$' '' mock_collect_identity stable
+run_case "uppercase signal mask normalized" 0 '^Leader blocked signals: 0000000000000a00 \(SIGUSR1, SIGUSR2\)$' '' mock_collect_identity signal_uppercase
+run_case "highest signal bit decoded without overflow" 0 '^Leader blocked signals: 8000000000000000 \((SIG[A-Z0-9_+.-]+|Signal-64)\)$' '' mock_collect_identity signal_high
+run_case "missing signal queue" 0 '^Queued signals \(real UID\): Unavailable$' '' mock_collect_identity signals_missing
+run_case "missing pending mask" 0 '^Shared pending signals: Unavailable$' '' mock_collect_identity signals_missing
+run_case "malformed queue rejected" 0 '^Signal queue limit \(process\): Unavailable$' '' mock_collect_identity signals_malformed
+run_case "malformed hex rejected" 0 '^Leader pending signals: Unavailable$' '' mock_collect_identity signals_malformed
+run_case "short mask rejected" 0 '^Leader blocked signals: Unavailable$' '' mock_collect_identity signals_malformed
+run_case "trailing signal mask data rejected" 0 '^Ignored signals \(process\): Unavailable$' '' mock_collect_identity signals_malformed
+run_case "leader thread masks reused" 0 '^Thread 123 signals: Pending=0000000000000000 \(None\) \| Blocked=0000000000000a00 \(SIGUSR1, SIGUSR2\)$' '' mock_collect_identity stable
+run_case "worker thread pending mask" 0 '^Thread 124 signals: Pending=0000000000000200 \(SIGUSR1\) \| Blocked=0000000000000a00 \(SIGUSR1, SIGUSR2\)$' '' mock_collect_identity multithread
+run_case "unreadable worker masks" 0 '^Thread 124 signals: Pending=Unavailable \| Blocked=Unavailable$' '' mock_collect_identity thread_signal_unavailable
+run_case "independent mask validation" 0 '^Thread 124 signals: Pending=Unavailable \| Blocked=0000000000000000 \(None\)$' '' mock_collect_identity thread_signal_malformed
+run_case "reused TID signal masks discarded" 0 '^Thread 124 signals: Pending=Unavailable \| Blocked=Unavailable$' '' mock_collect_identity thread_reused
+run_case "disappearing TID signal masks discarded" 0 '^Thread 124 signals: Pending=Unavailable \| Blocked=Unavailable$' '' mock_collect_identity thread_disappeared
+run_case "pending blocked signals no automatic finding" 0 '^No diagnostic findings\.$' '' mock_collect_identity stable
 
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
