@@ -186,6 +186,76 @@ collect_signal_metrics() {
     done
 }
 
+# Namespace links are handles, not paths to follow or enter.
+read_process_namespace() {
+    readlink -- "/proc/$1/ns/$2" 2>/dev/null
+}
+
+normalize_namespace_id_list() {
+    local raw=$1 allow_zero=$2
+    local -n list_out=$3
+    local id
+    local -a ids=()
+    local IFS=$' \t'
+    local list_pattern='^[[:blank:]]*[0-9]+([[:blank:]]+[0-9]+)*[[:blank:]]*$'
+
+    list_out=
+    [[ $raw =~ $list_pattern ]] || return 0
+    read -r -a ids <<< "$raw"
+
+    for id in "${ids[@]}"; do
+        if [[ $id == 0 && $allow_zero == yes ]]; then
+            continue
+        fi
+        [[ $id =~ ^[1-9][0-9]*$ ]] || return 0
+    done
+    list_out="${ids[*]}"
+}
+
+collect_namespace_metrics() {
+    local pid=$1
+    local -n ns_status_ref=$2 namespace_ref=$3
+    local name kind target key value allow_zero
+    local -a ids=()
+
+    namespace_ref=([levels]= [inner_pid]=)
+    for name in pid pid_for_children mnt net uts ipc user cgroup time time_for_children; do
+        namespace_ref[$name]=
+        kind=${name%_for_children}
+
+        # Validate the namespace type as well as its numeric inode identifier.
+        if target=$(read_process_namespace "$pid" "$name") &&
+           [[ $target =~ ^$kind:\[[1-9][0-9]*\]$ ]]; then
+            namespace_ref[$name]=$target
+        fi
+    done
+
+    # The list starts in the PID namespace associated with this procfs mount,
+    # not necessarily the root namespace of the host.
+    for key in NSpid NStgid NSpgid NSsid; do
+        allow_zero=no
+        # A process group or session outside a namespace can be reported as 0.
+        case "$key" in
+            NSpgid|NSsid) allow_zero=yes ;;
+        esac
+
+        normalize_namespace_id_list "${ns_status_ref[$key]:-}" "$allow_zero" value
+        case "$key" in
+            NSpid|NStgid)
+                # The target is a thread group leader in this procfs view.
+                [[ ${value%% *} == "$pid" ]] || value=
+                ;;
+        esac
+        namespace_ref[$key]=$value
+    done
+
+    if [[ -n ${namespace_ref[NSpid]} ]]; then
+        IFS=' ' read -r -a ids <<< "${namespace_ref[NSpid]}"
+        namespace_ref[levels]=${#ids[@]}
+        namespace_ref[inner_pid]=${ids[-1]}
+    fi
+}
+
 read_task_status() {
     cat -- "/proc/$1/task/$2/status" 2>/dev/null
 }
@@ -358,7 +428,8 @@ collect_process_snapshot() {
             Name|State|Tgid|Pid|PPid|Uid|Threads|\
             voluntary_ctxt_switches|nonvoluntary_ctxt_switches|Cpus_allowed_list|\
             VmSize|VmRSS|VmPeak|VmHWM|RssAnon|RssFile|RssShmem|VmSwap|\
-            SigQ|SigPnd|ShdPnd|SigBlk|SigIgn|SigCgt)
+            SigQ|SigPnd|ShdPnd|SigBlk|SigIgn|SigCgt|\
+            NSpid|NStgid|NSpgid|NSsid)
                 fields["$key"]=${value#$'\t'}
                 ;;
         esac
@@ -405,6 +476,7 @@ collect_process_snapshot() {
     collect_fd_metrics "$pid" "$5"
     collect_signal_metrics fields "$8"
     collect_wait_metrics "$pid" "${fields[State]:0:1}" "$6" "$7" "$8"
+    collect_namespace_metrics "$pid" fields "$9"
 
     if ! start_after=$(read_process_starttime "$pid"); then
         fail 1 "Unable to verify process identity for PID $pid"
@@ -653,6 +725,23 @@ render_signal_metrics() {
     done
 }
 
+render_namespace_metrics() {
+    local -n namespace_ref=$1
+    local name
+
+    printf '\n[NAMESPACES]\n'
+    printf 'PID hierarchy (NSpid): %s\n' "${namespace_ref[NSpid]:-Unavailable}"
+    printf 'TGID hierarchy (NStgid): %s\n' "${namespace_ref[NStgid]:-Unavailable}"
+    printf 'Process group hierarchy (NSpgid): %s\n' "${namespace_ref[NSpgid]:-Unavailable}"
+    printf 'Session hierarchy (NSsid): %s\n' "${namespace_ref[NSsid]:-Unavailable}"
+    printf 'Visible PID namespace levels: %s\n' "${namespace_ref[levels]:-Unavailable}"
+    printf 'Innermost PID (NSpid): %s\n' "${namespace_ref[inner_pid]:-Unavailable}"
+
+    for name in pid pid_for_children mnt net uts ipc user cgroup time time_for_children; do
+        printf '%s: %s\n' "$name" "${namespace_ref[$name]:-Unavailable}"
+    done
+}
+
 render_diagnostic_findings() {
     local -n findings_ref=$1
     local code severity message
@@ -672,10 +761,10 @@ render_diagnostic_findings() {
 
 report_process() {
     local pid=$1
-    local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=() signals=()
+    local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=() signals=() namespaces=()
     local -a findings=() thread_rows=()
 
-    collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows signals
+    collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows signals namespaces
     collect_state_findings "${identity[state_code]}" findings
     if [[ ${identity[state_code]} != Z ]]; then
         collect_fd_findings descriptors findings
@@ -688,6 +777,7 @@ report_process() {
     render_fd_metrics descriptors
     render_wait_metrics wait_metrics thread_rows
     render_signal_metrics signals thread_rows
+    render_namespace_metrics namespaces
     render_diagnostic_findings findings
 }
 

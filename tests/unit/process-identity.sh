@@ -132,6 +132,36 @@ mock_collect_identity() {
         fi
 
         case "$scenario" in
+            namespace_ids_missing) ;;
+            namespace_ids_malformed)
+                printf 'NSpid:\t123 2 bad\n'
+                printf 'NStgid:\t123 0 1\n'
+                printf 'NSpgid:\t123 -1\n'
+                printf 'NSsid:\t123 01\n'
+                ;;
+            namespace_pid_mismatch)
+                printf 'NSpid:\t124 2 1\n'
+                printf 'NStgid:\t124 2 1\n'
+                ;;
+            namespace_group_zero)
+                printf 'NSpid:\t123 1\n'
+                printf 'NStgid:\t123 1\n'
+                printf 'NSpgid:\t100 0\n'
+                printf 'NSsid:\t100 0\n'
+                ;;
+            namespace_single)
+                printf 'NSpid:\t123\nNStgid:\t123\n'
+                printf 'NSpgid:\t100\nNSsid:\t100\n'
+                ;;
+            *)
+                printf 'NSpid:\t 123\t2  1 \t\n'
+                printf 'NStgid:\t123\t2\t1\n'
+                printf 'NSpgid:\t123\t2\t1\n'
+                printf 'NSsid:\t100\t3\t1\n'
+                ;;
+        esac
+
+        case "$scenario" in
             signals_missing) ;;
             signals_malformed)
                 printf 'SigQ:\t1/bad\n'
@@ -237,6 +267,40 @@ mock_collect_identity() {
             esac
         fi
         make_stat fixture "$start" 37 2 "$tid" "$state"
+    }
+
+    read_process_namespace() {
+        local name=$2
+        case "$scenario:$name" in
+            namespace_unavailable:pid)
+                printf 'pid:[4026531836]\n'
+                return 1
+                ;;
+            namespace_malformed:mnt)
+                printf 'net:[4026531841]\n'
+                return 0
+                ;;
+            namespace_malformed:net)
+                printf 'net:[bad]\n'
+                return 0
+                ;;
+            namespace_empty:pid_for_children)
+                return 0
+                ;;
+        esac
+        case "$name" in
+            pid) printf 'pid:[4026532190]\n' ;;
+            pid_for_children) printf 'pid:[4026532192]\n' ;;
+            mnt) printf 'mnt:[4026531841]\n' ;;
+            net) printf 'net:[4026531840]\n' ;;
+            uts) printf 'uts:[4026531838]\n' ;;
+            ipc) printf 'ipc:[4026531839]\n' ;;
+            user) printf 'user:[4026531837]\n' ;;
+            cgroup) printf 'cgroup:[4026531835]\n' ;;
+            time) printf 'time:[4026531834]\n' ;;
+            time_for_children) printf 'time:[4026532200]\n' ;;
+            *) return 1 ;;
+        esac
     }
 
     read_task_status() {
@@ -413,6 +477,41 @@ run_case "independent mask validation" 0 '^Thread 124 signals: Pending=Unavailab
 run_case "reused TID signal masks discarded" 0 '^Thread 124 signals: Pending=Unavailable \| Blocked=Unavailable$' '' mock_collect_identity thread_reused
 run_case "disappearing TID signal masks discarded" 0 '^Thread 124 signals: Pending=Unavailable \| Blocked=Unavailable$' '' mock_collect_identity thread_disappeared
 run_case "pending blocked signals no automatic finding" 0 '^No diagnostic findings\.$' '' mock_collect_identity stable
+
+run_case "nested PID hierarchy normalized" 0 '^PID hierarchy \(NSpid\): 123 2 1$' '' mock_collect_identity stable
+run_case "nested TGID hierarchy" 0 '^TGID hierarchy \(NStgid\): 123 2 1$' '' mock_collect_identity stable
+run_case "process group hierarchy" 0 '^Process group hierarchy \(NSpgid\): 123 2 1$' '' mock_collect_identity stable
+run_case "session hierarchy" 0 '^Session hierarchy \(NSsid\): 100 3 1$' '' mock_collect_identity stable
+run_case "visible namespace levels" 0 '^Visible PID namespace levels: 3$' '' mock_collect_identity stable
+run_case "innermost PID" 0 '^Innermost PID \(NSpid\): 1$' '' mock_collect_identity stable
+run_case "single PID namespace level" 0 '^Visible PID namespace levels: 1$' '' mock_collect_identity namespace_single
+run_case "single PID" 0 '^Innermost PID \(NSpid\): 123$' '' mock_collect_identity namespace_single
+run_case "PID namespace" 0 '^pid: pid:\[4026532190\]$' '' mock_collect_identity stable
+run_case "PID namespace for children" 0 '^pid_for_children: pid:\[4026532192\]$' '' mock_collect_identity stable
+run_case "mount namespace" 0 '^mnt: mnt:\[4026531841\]$' '' mock_collect_identity stable
+run_case "network namespace" 0 '^net: net:\[4026531840\]$' '' mock_collect_identity stable
+run_case "UTS namespace" 0 '^uts: uts:\[4026531838\]$' '' mock_collect_identity stable
+run_case "IPC namespace" 0 '^ipc: ipc:\[4026531839\]$' '' mock_collect_identity stable
+run_case "user namespace" 0 '^user: user:\[4026531837\]$' '' mock_collect_identity stable
+run_case "cgroup namespace" 0 '^cgroup: cgroup:\[4026531835\]$' '' mock_collect_identity stable
+run_case "time namespace" 0 '^time: time:\[4026531834\]$' '' mock_collect_identity stable
+run_case "time namespace for children" 0 '^time_for_children: time:\[4026532200\]$' '' mock_collect_identity stable
+run_case "failed namespace link discarded" 0 '^pid: Unavailable$' '' mock_collect_identity namespace_unavailable
+run_case "independent namespace link availability" 0 '^net: net:\[4026531840\]$' '' mock_collect_identity namespace_unavailable
+run_case "namespace link type mismatch" 0 '^mnt: Unavailable$' '' mock_collect_identity namespace_malformed
+run_case "nonnumeric namespace inode" 0 '^net: Unavailable$' '' mock_collect_identity namespace_malformed
+run_case "empty namespace link" 0 '^pid_for_children: Unavailable$' '' mock_collect_identity namespace_empty
+run_case "missing PID hierarchy" 0 '^PID hierarchy \(NSpid\): Unavailable$' '' mock_collect_identity namespace_ids_missing
+run_case "missing hierarchy not zero levels" 0 '^Visible PID namespace levels: Unavailable$' '' mock_collect_identity namespace_ids_missing
+run_case "malformed PID hierarchy" 0 '^PID hierarchy \(NSpid\): Unavailable$' '' mock_collect_identity namespace_ids_malformed
+run_case "zero TGID rejected" 0 '^TGID hierarchy \(NStgid\): Unavailable$' '' mock_collect_identity namespace_ids_malformed
+run_case "negative process group rejected" 0 '^Process group hierarchy \(NSpgid\): Unavailable$' '' mock_collect_identity namespace_ids_malformed
+run_case "noncanonical session ID rejected" 0 '^Session hierarchy \(NSsid\): Unavailable$' '' mock_collect_identity namespace_ids_malformed
+run_case "PID does not match procfs view" 0 '^PID hierarchy \(NSpid\): Unavailable$' '' mock_collect_identity namespace_pid_mismatch
+run_case "TGID does not match procfs view" 0 '^TGID hierarchy \(NStgid\): Unavailable$' '' mock_collect_identity namespace_pid_mismatch
+run_case "zero process group preserved" 0 '^Process group hierarchy \(NSpgid\): 100 0$' '' mock_collect_identity namespace_group_zero
+run_case "zero session ID preserved" 0 '^Session hierarchy \(NSsid\): 100 0$' '' mock_collect_identity namespace_group_zero
+run_case "namespace isolation no automatic finding" 0 '^No diagnostic findings\.$' '' mock_collect_identity stable
 
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]
