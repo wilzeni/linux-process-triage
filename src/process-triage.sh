@@ -6,6 +6,7 @@ readonly TRIAGE_VERSION='0.1.0-dev'
 
 usage() {
     printf 'Usage: process-triage --pid PID\n'
+    printf '       process-triage --pid PID --format text|json\n'
     printf '       process-triage --version\n'
     printf '       process-triage --help\n'
 }
@@ -1200,13 +1201,235 @@ render_diagnostic_findings() {
     done
 }
 
+# Send data as NUL-delimited records, never as shell or Python source code.
+# All section and field names and types are fixed by this schema.
+emit_json_fields() {
+    local json_section=$1
+    local -n json_source_ref=$2
+    shift 2
+    local spec json_field json_kind json_key
+
+    for spec in "$@"; do
+        IFS=: read -r json_field json_kind json_key <<< "$spec"
+        printf '%s\0' "$json_section" "$json_field" "$json_kind" \
+            "${json_source_ref[$json_key]:-}" || return 1
+    done
+}
+
+emit_json_snapshot() {
+    local -n json_threads_ref=${10} json_findings_ref=${11}
+    local row tid state channel pending blocked code severity message
+
+    emit_json_fields metadata "$1" \
+        tool_version:text:version report_format:text:format \
+        collection_started_utc:text:started_at collection_completed_utc:text:completed_at \
+        observer_hostname:text:observer_hostname kernel_release:text:kernel_release \
+        boot_id:text:boot_id observer_euid:integer:observer_euid \
+        observer_pid_namespace:text:observer_ns_pid observer_mount_namespace:text:observer_ns_mnt \
+        observer_cgroup_namespace:text:observer_ns_cgroup || return 1
+    emit_json_fields process_identity "$2" \
+        name:required_text:name pid:integer:pid ppid:integer:ppid tgid:integer:tgid \
+        starttime_ticks:integer:starttime state:text:state state_code:text:state_code \
+        threads:integer:threads real_uid:integer:real_uid effective_uid:integer:effective_uid || return 1
+    emit_json_fields scheduling "$3" \
+        user_cpu_ticks:integer:user_ticks system_cpu_ticks:integer:system_ticks \
+        clock_ticks_per_second:integer:clock_ticks nice:integer:nice \
+        raw_priority:integer:priority policy_id:integer:policy \
+        voluntary_context_switches:integer:voluntary involuntary_context_switches:integer:involuntary \
+        allowed_cpus:text:allowed_cpus || return 1
+    emit_json_fields memory "$4" \
+        virtual_kib:integer:virtual_kib resident_kib:integer:resident_kib \
+        peak_virtual_kib:integer:peak_virtual_kib peak_resident_kib:integer:peak_resident_kib \
+        anon_rss_kib:integer:anon_rss_kib file_rss_kib:integer:file_rss_kib \
+        shmem_rss_kib:integer:shmem_rss_kib swap_kib:integer:swap_kib \
+        minor_faults:integer:minor_faults major_faults:integer:major_faults || return 1
+    emit_json_fields file_descriptors "$5" \
+        open_count:integer:open_count soft_limit:limit:soft_limit hard_limit:limit:hard_limit \
+        below_soft_limit:integer:below_limit at_or_above_soft_limit:integer:above_limit \
+        available:integer:available utilization_percent:percent:utilization \
+        condition:text:condition || return 1
+    emit_json_fields wait_state "$6" \
+        leader_state:text:leader_state leader_wait_channel:channel:leader_wchan \
+        scan_status:status:scan sample_limit:integer:sample_limit \
+        enumerated:integer:enumerated sampled:integer:sampled unavailable:integer:unavailable \
+        omitted:integer:omitted sampled_d_state:integer:d_count || return 1
+    emit_json_fields signals "$7" \
+        queued_real_uid:integer:queued queue_limit:integer:queue_limit \
+        leader_pending:mask:leader_pending shared_pending:mask:shared_pending \
+        leader_blocked:mask:leader_blocked ignored:mask:ignored caught:mask:caught || return 1
+    emit_json_fields namespaces "$8" \
+        pid_hierarchy:ids:NSpid tgid_hierarchy:ids:NStgid \
+        process_group_hierarchy:ids:NSpgid session_hierarchy:ids:NSsid \
+        visible_pid_levels:integer:levels innermost_pid:integer:inner_pid \
+        pid:text:pid pid_for_children:text:pid_for_children \
+        mnt:text:mnt net:text:net uts:text:uts ipc:text:ipc user:text:user \
+        cgroup:text:cgroup time:text:time time_for_children:text:time_for_children || return 1
+    emit_json_fields cgroups "$9" \
+        hierarchy_mode:status:mode path:text:path collection_status:status:status \
+        directory:text:directory mount_root:text:mount_root type:text:type \
+        cpu_quota_usec:limit:cpu_quota cpu_period_usec:integer:cpu_period \
+        cpu_usage_usec:integer:cpu_usage_usec cpu_user_usec:integer:cpu_user_usec \
+        cpu_system_usec:integer:cpu_system_usec cpu_periods:integer:cpu_nr_periods \
+        cpu_throttled_periods:integer:cpu_nr_throttled cpu_throttled_usec:integer:cpu_throttled_usec \
+        memory_current_bytes:integer:memory.current memory_high_bytes:limit:memory.high \
+        memory_max_bytes:limit:memory.max swap_current_bytes:integer:memory.swap.current \
+        swap_max_bytes:limit:memory.swap.max memory_low_events:integer:memory_event_low \
+        memory_high_events:integer:memory_event_high memory_max_events:integer:memory_event_max \
+        oom_events:integer:memory_event_oom oom_kills:integer:memory_event_oom_kill \
+        oom_group_kills:integer:memory_event_oom_group_kill tasks_current:integer:pids.current \
+        tasks_max:limit:pids.max task_limit_events:integer:pids_event_max || return 1
+
+    for row in "${json_threads_ref[@]}"; do
+        IFS='|' read -r tid state channel pending blocked <<< "$row"
+        printf '%s\0' threads "$tid" thread "$state|$channel|$pending|$blocked" || return 1
+    done
+    for code in "${json_findings_ref[@]}"; do
+        describe_finding "$code" severity message
+        printf '%s\0' findings "$code" finding "$severity|$message" || return 1
+    done
+
+    # Detect truncated internal streams before a report can be published.
+    printf '%s\0' end '' '' ''
+}
+
+# Python is optional for text reports. Use the standard library for correct
+# escaping and exact integer serialization; do not parse the human report.
+encode_json_stream() {
+    command python3 -I -c "$(cat <<'PY'
+import json
+import math
+import re
+import sys
+
+
+def integer(value):
+    if re.fullmatch(r"-?[0-9]+", value):
+        return int(value)
+    return None
+
+
+def signal_mask(value):
+    if not re.fullmatch(r"[0-9a-f]{16}", value):
+        return None
+    bits = int(value, 16)
+    return {
+        "mask": value,
+        "signal_numbers": [i + 1 for i in range(64) if bits & (1 << i)],
+    }
+
+
+def wait_channel(value):
+    if value in ("", "Unavailable"):
+        return {"status": "unavailable", "symbol": None}
+    if value == "Not reported":
+        return {"status": "not_reported", "symbol": None}
+    return {"status": "reported", "symbol": value}
+
+
+def typed_value(kind, value):
+    if kind == "required_text":
+        return value
+    if kind == "channel":
+        return wait_channel(value)
+    if kind == "text":
+        return value or None
+    if kind == "status":
+        return value if value not in ("", "Unavailable") else None
+    if kind == "integer":
+        return integer(value)
+    if kind == "limit":
+        return "unlimited" if value in ("max", "unlimited") else integer(value)
+    if kind == "percent":
+        if re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
+            number = float(value)
+            if math.isfinite(number) and 0 <= number <= 100:
+                return number
+        return None
+    if kind == "ids":
+        if re.fullmatch(r"[0-9]+( [0-9]+)*", value):
+            return [int(item) for item in value.split(" ")]
+        return None
+    if kind == "mask":
+        return signal_mask(value)
+    raise ValueError("unknown field type")
+
+
+def build_report(data):
+    tokens = data.split(b"\0")
+    if tokens[-5:] != [b"end", b"", b"", b"", b""] or len(tokens) % 4 != 1:
+        raise ValueError("incomplete internal report stream")
+
+    sections = (
+        "metadata", "process_identity", "scheduling", "memory",
+        "file_descriptors", "wait_state", "signals", "namespaces", "cgroups",
+    )
+    report = {"schema_version": 1}
+    report.update((name, {}) for name in sections)
+    report["threads"] = []
+    report["findings"] = []
+    report["metadata"]["snapshot_consistency"] = "best_effort_non_atomic"
+    seen = set()
+
+    for i in range(0, len(tokens) - 5, 4):
+        section, key, kind = (part.decode("ascii") for part in tokens[i:i + 3])
+        # Linux comm and filesystem names can contain non-UTF-8 bytes.
+        # Replace invalid UTF-8 explicitly; keep valid Unicode and controls.
+        value = tokens[i + 3].decode("utf-8", errors="replace")
+        if (section, key) in seen:
+            raise ValueError("duplicate internal report field")
+        seen.add((section, key))
+
+        if section == "threads" and kind == "thread":
+            state, channel, pending, blocked = value.split("|")
+            tid = integer(key)
+            if tid is None or tid <= 0:
+                raise ValueError("invalid thread ID")
+            report["threads"].append({
+                "tid": tid,
+                "state_code": typed_value("status", state),
+                "wait_channel": wait_channel(channel),
+                "pending_signals": signal_mask(pending),
+                "blocked_signals": signal_mask(blocked),
+            })
+        elif section == "findings" and kind == "finding":
+            severity, message = value.split("|", 1)
+            report["findings"].append({"code": key, "severity": severity, "message": message})
+        elif section in sections and key not in report[section]:
+            report[section][key] = typed_value(kind, value)
+        else:
+            raise ValueError("unexpected internal report field")
+
+    return report
+
+
+try:
+    document = build_report(sys.stdin.buffer.read())
+    print(json.dumps(document, ensure_ascii=True, allow_nan=False, indent=2))
+except (UnicodeError, ValueError, OSError):
+    sys.exit(1)
+PY
+)"
+}
+
+render_json_report() {
+    local json_document
+
+    # Buffer the bounded result, so a failed encoder or emitter cannot leave
+    # a partial JSON report on stdout. pipefail preserves either failure.
+    if ! json_document=$(emit_json_snapshot "$@" | encode_json_stream); then
+        fail 1 "Unable to serialize JSON report"
+    fi
+    printf '%s\n' "$json_document"
+}
+
 report_process() {
-    local pid=$1
+    local pid=$1 report_format="${2:-text}"
     local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=() signals=() namespaces=() cgroups=()
     local -A metadata=()
     local -a findings=() thread_rows=()
 
     capture_report_start metadata
+    metadata[format]=$report_format
 
     collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows signals namespaces cgroups
     collect_state_findings "${identity[state_code]}" findings
@@ -1216,6 +1439,12 @@ report_process() {
     fi
     collect_wait_findings wait_metrics findings
     capture_report_end metadata
+
+    if [[ $report_format == json ]]; then
+        render_json_report metadata identity scheduling memory descriptors wait_metrics \
+            signals namespaces cgroups thread_rows findings
+        return
+    fi
 
     render_report_metadata metadata
     render_process_identity identity
@@ -1240,14 +1469,42 @@ main() {
         exit 0
     fi
 
-    if [[ $# -ne 2 || ${1:-} != --pid ]]; then
+    local pid= report_format=text pid_seen=no format_seen=no
+
+    while (( $# > 0 )); do
+        case "$1" in
+            --pid)
+                [[ $# -ge 2 && $pid_seen == no ]] || fail 2 "Expected one --pid PID"
+                pid=$2
+                pid_seen=yes
+                shift 2 ;;
+            --format)
+                [[ $# -ge 2 && $format_seen == no ]] || fail 2 "Expected one --format text|json"
+                report_format=$2
+                format_seen=yes
+                shift 2 ;;
+            *)
+                usage >&2
+                exit 2 ;;
+        esac
+    done
+
+    if [[ $pid_seen == no ]]; then
         usage >&2
         exit 2
     fi
 
-    [[ $2 =~ ^[1-9][0-9]*$ ]] || fail 2 "Invalid PID: $2"
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 2 "Invalid PID: $pid"
+    case "$report_format" in
+        text) ;;
+        json)
+            command -v python3 >/dev/null 2>&1 ||
+                fail 1 "JSON output requires python3"
+            ;;
+        *) fail 2 "Invalid report format: $report_format" ;;
+    esac
 
-    report_process "$2"
+    report_process "$pid" "$report_format"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
