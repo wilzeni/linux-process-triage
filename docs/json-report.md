@@ -19,7 +19,7 @@ python3 -m json.tool evidence.json
 - A signal mask is either `null` or an object with `mask` (16 lowercase hexadecimal digits) and `signal_numbers` (ascending integer signal numbers). An observed zero mask has an empty list.
 - A wait channel is an object with `status` (`reported`, `not_reported`, or `unavailable`) and `symbol` (string or null). `not_reported` does not establish that a task is running.
 - `threads` and `findings` are arrays; empty means that no corresponding rows or findings were emitted. Consult `wait_state.scan_status` and counts before interpreting an empty thread array as complete evidence.
-- Exit code `0` indicates a report was collected, not that all optional fields are available or that the process is healthy. Exit code `1` denotes a failed collection or serialization (including a missing JSON dependency); exit code `2` denotes invalid arguments. Errors go to stderr with no report on stdout.
+- Exit code `0` indicates a report was collected, not that all optional fields are available or that the process is healthy. Exit code `1` denotes a failed collection or serialization (including a missing JSON dependency); exit code `2` denotes invalid arguments. Fatal errors go to stderr with no report on stdout. Successful reports may emit optional dependency warnings on stderr; see [runtime compatibility](compatibility.md).
 
 ## Top-level sections
 

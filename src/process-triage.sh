@@ -18,6 +18,71 @@ fail() {
     exit "$exit_code"
 }
 
+# Validate the observer before reading any target process files.
+runtime_has_command() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+require_supported_bash() {
+    local major=$1
+
+    [[ $major =~ ^[0-9]+$ ]] && (( major >= 5 )) ||
+        fail 1 "Bash 5.0 or newer is required"
+}
+
+read_runtime_system() {
+    LC_ALL=C uname -s 2>/dev/null
+}
+
+read_runtime_procfs_type() {
+    LC_ALL=C stat -fc '%T' -- /proc 2>/dev/null
+}
+
+runtime_procfs_readable() {
+    [[ -r /proc/self/stat && -r /proc/self/status ]]
+}
+
+warn_optional_dependency() {
+    local dependency=$1 impact=$2
+
+    if ! runtime_has_command "$dependency"; then
+        printf 'Warning: Optional dependency not found: %s (%s)\n' \
+            "$dependency" "$impact" >&2
+    fi
+}
+
+validate_runtime_environment() {
+    local dependency system fs_type
+
+    require_supported_bash "${BASH_VERSINFO[0]}"
+
+    for dependency in cat uname stat; do
+        runtime_has_command "$dependency" ||
+            fail 1 "Missing required dependency: $dependency"
+    done
+
+    if ! system=$(read_runtime_system) || [[ $system != Linux ]]; then
+        fail 1 "A Linux environment is required"
+    fi
+
+    # A directory called /proc is not sufficient: require a procfs mount.
+    if ! fs_type=$(read_runtime_procfs_type) || [[ $fs_type != proc ]]; then
+        fail 1 "Unable to verify a procfs mount at /proc"
+    fi
+    runtime_procfs_readable ||
+        fail 1 "Observer process information is not readable in /proc"
+
+    # These tools enrich evidence rather than identify the target process.
+    # Warnings remain on stderr so JSON stdout is safe for automation.
+    warn_optional_dependency find "descriptor and thread enumeration unavailable"
+    warn_optional_dependency awk "descriptor counts and utilization unavailable"
+    warn_optional_dependency getconf "clock tick rate unavailable"
+    warn_optional_dependency date "UTC timestamps unavailable"
+    warn_optional_dependency readlink "namespace links unavailable"
+    warn_optional_dependency realpath "cgroup metric resolution unavailable"
+    warn_optional_dependency findmnt "cgroup metric resolution unavailable"
+}
+
 # All report metadata describes the observer, not an inferred physical host.
 read_report_timestamp() {
     LC_ALL=C date -u '+%Y-%m-%dT%H:%M:%S.%NZ' 2>/dev/null
@@ -238,7 +303,7 @@ collect_fd_metrics() {
                     else if (below * 10 >= limit * 9) print "near"
                     else print "ok"
                 }
-            '
+            ' 2>/dev/null
     ); then
         return 0
     fi
@@ -565,6 +630,9 @@ collect_cgroup_metrics() {
         return 0
     elif ! safe_cgroup_path "$member"; then
         cg_ref[status]='Unresolvable membership'
+        return 0
+    elif ! runtime_has_command realpath || ! runtime_has_command findmnt; then
+        cg_ref[status]='Cgroup resolution dependencies unavailable'
         return 0
     elif ! resolve_cgroup_v2_mount "$member" resolved; then
         cg_ref[status]='No accessible cgroup2 mount'
@@ -1498,12 +1566,13 @@ main() {
     case "$report_format" in
         text) ;;
         json)
-            command -v python3 >/dev/null 2>&1 ||
+            runtime_has_command python3 ||
                 fail 1 "JSON output requires python3"
             ;;
         *) fail 2 "Invalid report format: $report_format" ;;
     esac
 
+    validate_runtime_environment
     report_process "$pid" "$report_format"
 }
 
