@@ -256,6 +256,293 @@ collect_namespace_metrics() {
     fi
 }
 
+read_process_cgroup() {
+    cat -- "/proc/$1/cgroup" 2>/dev/null
+}
+
+read_cgroup_mountinfo() {
+    # The paths in /proc/PID/cgroup are relative to the reader's cgroup namespace.
+    cat -- /proc/self/mountinfo 2>/dev/null
+}
+
+parse_cgroup_membership() {
+    local content=$1
+    local -n membership_out=$2
+    local line hierarchy controllers path v2_path= v1_seen=no v2_seen=no
+    local pattern='^(0|[1-9][0-9]*):([^:[:cntrl:]]*):(/[^[:cntrl:]]*)$'
+
+    membership_out=([mode]=Unavailable [path]=)
+    [[ -n $content ]] || return 0
+
+    while IFS= read -r line; do
+        [[ $line =~ $pattern ]] || return 0
+        hierarchy=${BASH_REMATCH[1]}
+        controllers=${BASH_REMATCH[2]}
+        path=${BASH_REMATCH[3]}
+
+        if [[ $hierarchy == 0 ]]; then
+            [[ -z $controllers && $v2_seen == no ]] || return 0
+            v2_seen=yes
+            v2_path=$path
+        else
+            [[ -n $controllers ]] || return 0
+            v1_seen=yes
+        fi
+    done <<< "$content"
+
+    if [[ $v2_seen == yes ]]; then
+        membership_out[mode]=v2
+        if [[ $v1_seen == yes ]]; then
+            membership_out[mode]=hybrid
+        fi
+        membership_out[path]=$v2_path
+    elif [[ $v1_seen == yes ]]; then
+        membership_out[mode]=v1
+    fi
+}
+
+safe_cgroup_path() {
+    local path=$1
+    [[ $path == /* && ! $path =~ [[:cntrl:]] ]] || return 1
+    [[ $path != *' (deleted)' ]] || return 1
+    [[ $path == / || ( $path != */ && $path != *//* ) ]] || return 1
+    [[ /${path#/}/ != */../* && /${path#/}/ != */./* ]]
+}
+
+decode_cgroup_mount_path() {
+    local encoded=$1 decoded remainder
+    local -n mount_path_out=$2
+
+    mount_path_out=
+    # Reject escaped tabs/newlines instead of emitting ambiguous report paths.
+    # Decode mountinfo spaces and backslashes in this order, only once.
+    remainder=${encoded//\\040/}
+    remainder=${remainder//\\134/}
+    [[ $remainder != *\\* ]] || return 1
+
+    decoded=${encoded//\\040/ }
+    decoded=${decoded//\\134/\\}
+    safe_cgroup_path "$decoded" || return 1
+    mount_path_out=$decoded
+}
+
+cgroup_directory_identity() {
+    local directory=$1 expected_id=$2 canonical mount_record mount_id fs_type extra
+
+    [[ -d $directory ]] || return 1
+    canonical=$(realpath -e -- "$directory" 2>/dev/null) || return 1
+    [[ $canonical == "$directory" ]] || return 1
+
+    # Verify the covering mount rather than blindly following a mountinfo prefix.
+    mount_record=$(LC_ALL=C findmnt --kernel --first-only --noheadings --raw \
+        --output ID,FSTYPE --target "$directory" 2>/dev/null) || return 1
+    [[ $mount_record != *$'\n'* ]] || return 1
+    read -r mount_id fs_type extra <<< "$mount_record"
+    [[ $mount_id == "$expected_id" && $fs_type == cgroup2 && -z $extra ]] || return 1
+    stat -Lc '%d:%i' -- "$directory" 2>/dev/null
+}
+
+resolve_cgroup_v2_mount() {
+    local membership=$1
+    local -n resolved_out=$2
+    local mounts line mount_root mount_point suffix candidate fingerprint
+    local -i index best_length=-1
+    local -a tokens=()
+
+    resolved_out=()
+    safe_cgroup_path "$membership" || return 1
+    mounts=$(read_cgroup_mountinfo) || return 1
+
+    while IFS= read -r line; do
+        IFS=' ' read -r -a tokens <<< "$line"
+        (( ${#tokens[@]} >= 10 )) || continue
+        [[ ${tokens[0]} =~ ^[1-9][0-9]*$ ]] || continue
+
+        for ((index=6; index<${#tokens[@]}; index++)); do
+            [[ ${tokens[index]} != - ]] || break
+        done
+        [[ ${tokens[index+1]:-} == cgroup2 ]] || continue
+        decode_cgroup_mount_path "${tokens[3]}" mount_root || continue
+        decode_cgroup_mount_path "${tokens[4]}" mount_point || continue
+
+        if [[ $membership == "$mount_root" ]]; then
+            suffix=
+        elif [[ $mount_root == / ]]; then
+            suffix=$membership
+        elif [[ $membership == "$mount_root/"* ]]; then
+            suffix=${membership#"$mount_root"}
+        else
+            continue
+        fi
+
+        candidate=$mount_point
+        if [[ -n $suffix ]]; then
+            candidate="${mount_point%/}$suffix"
+        fi
+
+        (( ${#mount_root} > best_length )) || continue
+        fingerprint=$(cgroup_directory_identity "$candidate" "${tokens[0]}") || continue
+        [[ $fingerprint =~ ^[0-9]+:[0-9]+$ ]] || continue
+        best_length=${#mount_root}
+        resolved_out=(
+            [directory]="$candidate"
+            [mount_id]="${tokens[0]}"
+            [mount_root]="$mount_root"
+            [fingerprint]="$fingerprint"
+        )
+    done <<< "$mounts"
+
+    (( best_length >= 0 ))
+}
+
+read_cgroup_file() {
+    local path="$1/$2" fs_type
+    # Do not read a non-cgroup file shadowing a controller interface.
+    [[ -f $path && ! -L $path ]] || return 1
+    fs_type=$(stat -fc '%T' -- "$path" 2>/dev/null) || return 1
+    [[ $fs_type == cgroup2fs ]] || return 1
+    cat -- "$path" 2>/dev/null
+}
+
+read_cgroup_scalar() {
+    local directory=$1 file=$2 allow_max=$3 raw
+    local -n scalar_out=$4
+    scalar_out=
+    if raw=$(read_cgroup_file "$directory" "$file"); then
+        if [[ $raw =~ ^(0|[1-9][0-9]*)$ || ( $allow_max == yes && $raw == max ) ]]; then
+            scalar_out=$raw
+        fi
+    fi
+}
+
+collect_cgroup_counters() {
+    local directory=$1 file=$2 prefix=$3
+    local -n counter_out=$4
+    shift 4
+    local key content line counter_value
+    local -A allowed=() seen=()
+
+    for key in "$@"; do
+        allowed[$key]=1
+        counter_out["$prefix$key"]=
+    done
+    content=$(read_cgroup_file "$directory" "$file") || return 0
+
+    while IFS= read -r line; do
+        key=${line%%[[:blank:]]*}
+        [[ -n $key && -n ${allowed[$key]+present} ]] || continue
+        if [[ -n ${seen[$key]+present} ]]; then
+            counter_out["$prefix$key"]=
+            continue
+        fi
+        seen[$key]=1
+        if [[ $line =~ ^[a-zA-Z0-9_]+[[:blank:]]+(0|[1-9][0-9]*)[[:blank:]]*$ ]]; then
+            counter_value=${BASH_REMATCH[1]}
+            counter_out["$prefix$key"]=$counter_value
+        fi
+    done <<< "$content"
+}
+
+collect_cgroup_metrics() {
+    local pid=$1
+    local -n cg_ref=$2
+    local before after directory mode member raw file key allow_max pair value fingerprint
+    local -A membership=() resolved=()
+
+    cg_ref=([mode]=Unavailable [status]=Unavailable)
+    before=$(read_process_cgroup "$pid") || return 0
+    parse_cgroup_membership "$before" membership
+    mode=${membership[mode]}
+    member=${membership[path]}
+    cg_ref[mode]=$mode
+    cg_ref[path]=$member
+
+    if [[ $mode == v1 ]]; then
+        cg_ref[status]='v1 metrics not supported'
+        return 0
+    elif [[ $mode == Unavailable ]]; then
+        return 0
+    elif ! safe_cgroup_path "$member"; then
+        cg_ref[status]='Unresolvable membership'
+        return 0
+    elif ! resolve_cgroup_v2_mount "$member" resolved; then
+        cg_ref[status]='No accessible cgroup2 mount'
+        return 0
+    fi
+
+    directory=${resolved[directory]}
+    cg_ref[directory]=$directory
+    cg_ref[mount_root]=${resolved[mount_root]}
+    cg_ref[status]=Resolved
+
+    if raw=$(read_cgroup_file "$directory" cgroup.type); then
+        case "$raw" in
+            domain|'domain threaded'|'domain invalid'|threaded) cg_ref[type]=$raw ;;
+        esac
+    fi
+    if raw=$(read_cgroup_file "$directory" cpu.max) &&
+       [[ $raw =~ ^(max|[1-9][0-9]*)[[:blank:]]+([1-9][0-9]*)$ ]]; then
+        cg_ref[cpu_quota]=${BASH_REMATCH[1]}
+        cg_ref[cpu_period]=${BASH_REMATCH[2]}
+    fi
+    collect_cgroup_counters "$directory" cpu.stat cpu_ "$2" \
+        usage_usec user_usec system_usec nr_periods nr_throttled throttled_usec
+
+    for pair in memory.current:no memory.high:yes memory.max:yes \
+        memory.swap.current:no memory.swap.max:yes pids.current:no pids.max:yes; do
+        file=${pair%%:*}
+        allow_max=${pair#*:}
+        read_cgroup_scalar "$directory" "$file" "$allow_max" value
+        cg_ref[$file]=$value
+    done
+    collect_cgroup_counters "$directory" memory.events memory_event_ "$2" \
+        low high max oom oom_kill oom_group_kill
+    collect_cgroup_counters "$directory" pids.events pids_event_ "$2" max
+
+    # Do not associate observations with a process that migrated mid-collection.
+    if ! after=$(read_process_cgroup "$pid"); then
+        cg_ref=([mode]=Unavailable [status]='Membership verification failed')
+    elif [[ $before != "$after" ]]; then
+        cg_ref=([mode]=Unavailable [status]='Membership changed during collection')
+    elif ! fingerprint=$(cgroup_directory_identity "$directory" "${resolved[mount_id]}") ||
+         [[ $fingerprint != "${resolved[fingerprint]}" ]]; then
+        cg_ref=([mode]="$mode" [path]="$member" [status]='Cgroup directory changed during collection')
+    fi
+}
+
+# Compare canonical unsigned decimal strings without signed Bash overflow.
+decimal_ge() {
+    local left=$1 right=$2 LC_ALL=C
+    [[ $left =~ ^(0|[1-9][0-9]*)$ && $right =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+    (( ${#left} > ${#right} )) && return 0
+    (( ${#left} == ${#right} )) && [[ $left == "$right" || $left > $right ]]
+}
+
+collect_cgroup_findings() {
+    local -n cg_metrics_ref=$1 findings_ref=$2
+
+    [[ ${cg_metrics_ref[status]} == Resolved ]] || return 0
+
+    if [[ ${cg_metrics_ref[cpu_nr_throttled]:-} =~ ^[1-9][0-9]*$ ]]; then
+        findings_ref+=(CGROUP_CPU_THROTTLING_RECORDED)
+    fi
+    if decimal_ge "${cg_metrics_ref[memory.current]:-}" "${cg_metrics_ref[memory.max]:-}"; then
+        findings_ref+=(CGROUP_MEMORY_LIMIT_REACHED)
+    elif [[ ${cg_metrics_ref[memory.current]:-} != "${cg_metrics_ref[memory.high]:-}" ]] &&
+         decimal_ge "${cg_metrics_ref[memory.current]:-}" "${cg_metrics_ref[memory.high]:-}"; then
+        findings_ref+=(CGROUP_MEMORY_HIGH_EXCEEDED)
+    fi
+    if [[ ${cg_metrics_ref[memory_event_oom_kill]:-} =~ ^[1-9][0-9]*$ ]]; then
+        findings_ref+=(CGROUP_OOM_KILLS_RECORDED)
+    fi
+    if decimal_ge "${cg_metrics_ref[pids.current]:-}" "${cg_metrics_ref[pids.max]:-}"; then
+        findings_ref+=(CGROUP_TASK_LIMIT_REACHED)
+    fi
+    if [[ ${cg_metrics_ref[pids_event_max]:-} =~ ^[1-9][0-9]*$ ]]; then
+        findings_ref+=(CGROUP_TASK_DENIALS_RECORDED)
+    fi
+}
+
 read_task_status() {
     cat -- "/proc/$1/task/$2/status" 2>/dev/null
 }
@@ -477,6 +764,7 @@ collect_process_snapshot() {
     collect_signal_metrics fields "$8"
     collect_wait_metrics "$pid" "${fields[State]:0:1}" "$6" "$7" "$8"
     collect_namespace_metrics "$pid" fields "$9"
+    collect_cgroup_metrics "$pid" "${10}"
 
     if ! start_after=$(read_process_starttime "$pid"); then
         fail 1 "Unable to verify process identity for PID $pid"
@@ -551,6 +839,30 @@ describe_finding() {
         THREAD_UNINTERRUPTIBLE_SLEEP)
             severity_ref=WARNING
             message_ref="An observed thread is in uninterruptible sleep; investigate if persistent."
+            ;;
+        CGROUP_CPU_THROTTLING_RECORDED)
+            severity_ref=INFO
+            message_ref="Cgroup CPU throttling was recorded; a cumulative counter does not establish current throttling."
+            ;;
+        CGROUP_MEMORY_LIMIT_REACHED)
+            severity_ref=WARNING
+            message_ref="Observed cgroup memory usage is at or above its local hard limit."
+            ;;
+        CGROUP_MEMORY_HIGH_EXCEEDED)
+            severity_ref=WARNING
+            message_ref="Observed cgroup memory usage exceeds its local high boundary; investigate reclaim pressure."
+            ;;
+        CGROUP_OOM_KILLS_RECORDED)
+            severity_ref=INFO
+            message_ref="OOM kills were recorded in the cgroup; the counter does not identify the target process or event time."
+            ;;
+        CGROUP_TASK_LIMIT_REACHED)
+            severity_ref=WARNING
+            message_ref="Observed cgroup task count is at or above its local limit."
+            ;;
+        CGROUP_TASK_DENIALS_RECORDED)
+            severity_ref=INFO
+            message_ref="Task creation limit events were recorded; a cumulative counter does not establish current saturation."
             ;;
         *)
             fail 1 "Unknown finding code: $code"
@@ -742,6 +1054,35 @@ render_namespace_metrics() {
     done
 }
 
+render_cgroup_metrics() {
+    local -n cg_ref=$1
+    local pair key label
+
+    printf '\n[CGROUPS]\n'
+    printf 'Hierarchy mode: %s\n' "${cg_ref[mode]:-Unavailable}"
+    printf 'Cgroup path (reader namespace): %s\n' "${cg_ref[path]:-Unavailable}"
+    printf 'Cgroup collection: %s\n' "${cg_ref[status]:-Unavailable}"
+    printf 'Resolved directory: %s\n' "${cg_ref[directory]:-Unavailable}"
+    printf 'Cgroup2 mount root: %s\n' "${cg_ref[mount_root]:-Unavailable}"
+    printf 'Cgroup type: %s\n' "${cg_ref[type]:-Unavailable}"
+
+    # Limits are local to the resolved cgroup, not computed effective limits.
+    for pair in 'cpu_quota:CPU quota (us)' 'cpu_period:CPU period (us)' \
+        'cpu_usage_usec:CPU usage (us, cumulative)' 'cpu_user_usec:CPU user time (us, cumulative)' \
+        'cpu_system_usec:CPU system time (us, cumulative)' 'cpu_nr_periods:CPU periods (cumulative)' \
+        'cpu_nr_throttled:CPU throttled periods (cumulative)' 'cpu_throttled_usec:CPU throttled time (us, cumulative)' \
+        'memory.current:Memory current (bytes)' 'memory.high:Memory high (bytes)' \
+        'memory.max:Memory max (bytes)' 'memory.swap.current:Swap current (bytes)' 'memory.swap.max:Swap max (bytes)' \
+        'memory_event_low:Memory low events (cumulative)' 'memory_event_high:Memory high events (cumulative)' \
+        'memory_event_max:Memory max events (cumulative)' 'memory_event_oom:OOM events (cumulative)' \
+        'memory_event_oom_kill:OOM kills (cumulative)' 'memory_event_oom_group_kill:OOM group kills (cumulative)' \
+        'pids.current:Tasks current' 'pids.max:Tasks max' 'pids_event_max:Task limit events (cumulative)'; do
+        key=${pair%%:*}
+        label=${pair#*:}
+        printf '%s: %s\n' "$label" "${cg_ref[$key]:-Unavailable}"
+    done
+}
+
 render_diagnostic_findings() {
     local -n findings_ref=$1
     local code severity message
@@ -761,13 +1102,14 @@ render_diagnostic_findings() {
 
 report_process() {
     local pid=$1
-    local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=() signals=() namespaces=()
+    local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=() signals=() namespaces=() cgroups=()
     local -a findings=() thread_rows=()
 
-    collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows signals namespaces
+    collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows signals namespaces cgroups
     collect_state_findings "${identity[state_code]}" findings
     if [[ ${identity[state_code]} != Z ]]; then
         collect_fd_findings descriptors findings
+        collect_cgroup_findings cgroups findings
     fi
     collect_wait_findings wait_metrics findings
 
@@ -778,6 +1120,7 @@ report_process() {
     render_wait_metrics wait_metrics thread_rows
     render_signal_metrics signals thread_rows
     render_namespace_metrics namespaces
+    render_cgroup_metrics cgroups
     render_diagnostic_findings findings
 }
 

@@ -269,6 +269,11 @@ mock_collect_identity() {
         make_stat fixture "$start" 37 2 "$tid" "$state"
     }
 
+    read_process_cgroup() {
+        # Identity tests must not read an unrelated live PID's cgroup.
+        return 1
+    }
+
     read_process_namespace() {
         local name=$2
         case "$scenario:$name" in
