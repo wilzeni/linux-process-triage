@@ -2,8 +2,12 @@
 
 set -uo pipefail
 
+readonly TRIAGE_VERSION='0.1.0-dev'
+
 usage() {
     printf 'Usage: process-triage --pid PID\n'
+    printf '       process-triage --version\n'
+    printf '       process-triage --help\n'
 }
 
 fail() {
@@ -11,6 +15,102 @@ fail() {
     shift
     printf 'Error: %s\n' "$*" >&2
     exit "$exit_code"
+}
+
+# All report metadata describes the observer, not an inferred physical host.
+read_report_timestamp() {
+    LC_ALL=C date -u '+%Y-%m-%dT%H:%M:%S.%NZ' 2>/dev/null
+}
+
+read_report_hostname() {
+    uname -n 2>/dev/null
+}
+
+read_report_kernel_release() {
+    uname -r 2>/dev/null
+}
+
+read_report_boot_id() {
+    cat -- /proc/sys/kernel/random/boot_id 2>/dev/null
+}
+
+read_report_observer_namespace() {
+    readlink -- "/proc/self/ns/$1" 2>/dev/null
+}
+
+capture_timestamp() {
+    local -n timestamp_out=$1
+    local raw
+
+    timestamp_out=
+    if raw=$(read_report_timestamp) &&
+       [[ $raw =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{9}Z$ ]]; then
+        timestamp_out=$raw
+    fi
+}
+
+capture_report_start() {
+    local -n metadata_ref=$1
+    local timestamp raw name
+
+    capture_timestamp timestamp
+
+    metadata_ref=(
+        [version]="$TRIAGE_VERSION"
+        [format]=text
+        [started_at]="$timestamp"
+        [completed_at]=
+        [observer_hostname]=
+        [kernel_release]=
+        [boot_id]=
+        [observer_euid]="$EUID"
+    )
+
+    if raw=$(read_report_hostname) && [[ -n $raw && ! $raw =~ [[:cntrl:]] ]]; then
+        metadata_ref[observer_hostname]=$raw
+    fi
+    if raw=$(read_report_kernel_release) && [[ -n $raw && ! $raw =~ [[:cntrl:]] ]]; then
+        metadata_ref[kernel_release]=$raw
+    fi
+    if raw=$(read_report_boot_id) &&
+       [[ $raw =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+        metadata_ref[boot_id]=${raw,,}
+    fi
+
+    for name in pid mnt cgroup; do
+        metadata_ref["observer_ns_$name"]=
+        if raw=$(read_report_observer_namespace "$name") &&
+           [[ $raw =~ ^$name:\[[1-9][0-9]*\]$ ]]; then
+            metadata_ref["observer_ns_$name"]=$raw
+        fi
+    done
+}
+
+capture_report_end() {
+    local -n metadata_ref=$1
+    local timestamp
+
+    # Wall-clock timestamps are evidence, not a monotonic elapsed-time clock.
+    capture_timestamp timestamp
+    metadata_ref[completed_at]=$timestamp
+}
+
+render_report_metadata() {
+    local -n metadata_ref=$1
+
+    printf '[EVIDENCE REPORT]\n'
+    printf 'Tool version: %s\n' "${metadata_ref[version]}"
+    printf 'Report format: %s\n' "${metadata_ref[format]}"
+    printf 'Collection started (UTC): %s\n' "${metadata_ref[started_at]:-Unavailable}"
+    printf 'Collection completed (UTC): %s\n' "${metadata_ref[completed_at]:-Unavailable}"
+    printf 'Observer hostname: %s\n' "${metadata_ref[observer_hostname]:-Unavailable}"
+    printf 'Kernel release: %s\n' "${metadata_ref[kernel_release]:-Unavailable}"
+    printf 'Observed boot ID: %s\n' "${metadata_ref[boot_id]:-Unavailable}"
+    printf 'Observer effective UID: %s\n' "${metadata_ref[observer_euid]}"
+    printf 'Observer PID namespace: %s\n' "${metadata_ref[observer_ns_pid]:-Unavailable}"
+    printf 'Observer mount namespace: %s\n' "${metadata_ref[observer_ns_mnt]:-Unavailable}"
+    printf 'Observer cgroup namespace: %s\n' "${metadata_ref[observer_ns_cgroup]:-Unavailable}"
+    printf 'Snapshot consistency: Best effort (not atomic)\n\n'
 }
 
 parse_process_stat_fields() {
@@ -1103,7 +1203,10 @@ render_diagnostic_findings() {
 report_process() {
     local pid=$1
     local -A identity=() scheduling=() memory=() descriptors=() wait_metrics=() signals=() namespaces=() cgroups=()
+    local -A metadata=()
     local -a findings=() thread_rows=()
+
+    capture_report_start metadata
 
     collect_process_snapshot "$pid" identity scheduling memory descriptors wait_metrics thread_rows signals namespaces cgroups
     collect_state_findings "${identity[state_code]}" findings
@@ -1112,7 +1215,9 @@ report_process() {
         collect_cgroup_findings cgroups findings
     fi
     collect_wait_findings wait_metrics findings
+    capture_report_end metadata
 
+    render_report_metadata metadata
     render_process_identity identity
     render_scheduling scheduling
     render_memory memory
@@ -1127,6 +1232,11 @@ report_process() {
 main() {
     if [[ $# -eq 1 && ${1:-} == --help ]]; then
         usage
+        exit 0
+    fi
+
+    if [[ $# -eq 1 && ${1:-} == --version ]]; then
+        printf 'process-triage %s\n' "$TRIAGE_VERSION"
         exit 0
     fi
 
