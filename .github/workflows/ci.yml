@@ -1,0 +1,117 @@
+name: Continuous Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ubuntu:
+    name: Ubuntu 24.04 / standard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bash coreutils findutils gawk util-linux python3 grep libc-bin
+
+      - name: Run standard tests
+        run: bash tests/run.sh --standard
+
+  distribution-matrix:
+    name: ${{ matrix.distribution }} / standard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distribution: Debian 12
+            image: debian:12-slim
+            package_manager: apt
+          - distribution: Debian 13
+            image: debian:13-slim
+            package_manager: apt
+          - distribution: Rocky Linux 9
+            image: rockylinux:9
+            package_manager: dnf
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test distribution user space
+        env:
+          TEST_IMAGE: ${{ matrix.image }}
+          TEST_PACKAGE_MANAGER: ${{ matrix.package_manager }}
+        run: |
+          # Ephemeral test environment only; no project image is built or published.
+          # Use a private cgroup namespace and a read-only source checkout.
+          docker run --rm --cgroupns private \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace,readonly" \
+            --workdir /workspace \
+            --env TEST_PACKAGE_MANAGER \
+            "$TEST_IMAGE" /bin/bash -euo pipefail -c '
+              case "$TEST_PACKAGE_MANAGER" in
+                apt)
+                  export DEBIAN_FRONTEND=noninteractive
+                  apt-get update
+                  apt-get install -y --no-install-recommends \
+                    bash coreutils findutils gawk util-linux python3 grep libc-bin
+                  ;;
+                dnf)
+                  # The full Rocky image already provides GNU coreutils.
+                  dnf -y install bash findutils gawk util-linux python3 grep glibc-common
+                  ;;
+                *)
+                  printf "Unsupported test package manager\n" >&2
+                  exit 1
+                  ;;
+              esac
+
+              cat /etc/os-release
+
+              # Dependency installation requires container root; the standard
+              # tests do not. Clearing groups avoids a privileged test context.
+              exec setpriv --reuid=1000 --regid=1000 --clear-groups \
+                --no-new-privs env HOME=/tmp bash tests/run.sh --standard
+            '
+
+  privileged:
+    name: Ubuntu 24.04 / privileged
+    # Privileged tests run only for trusted main-branch pushes or manual runs.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bash coreutils findutils gawk util-linux python3 grep libc-bin
+
+      - name: Run explicitly privileged tests
+        run: sudo bash tests/run.sh --privileged
