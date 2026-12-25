@@ -1,0 +1,132 @@
+[EVIDENCE REPORT]
+Tool version: 0.1.0-dev
+Report format: text
+Collection started (UTC): 2026-12-24T12:00:00.123456789Z
+Collection completed (UTC): 2026-12-24T12:00:00.223456789Z
+Observer hostname: example-host
+Kernel release: 5.14.0-example
+Observed boot ID: 11111111-2222-4333-8444-555555555555
+Observer effective UID: 0
+Observer PID namespace: pid:[4026531836]
+Observer mount namespace: mnt:[4026531841]
+Observer cgroup namespace: cgroup:[4026531835]
+Snapshot consistency: Best effort (not atomic)
+
+[PROCESS IDENTITY]
+Name: squid
+PID: 2481
+PPID: 1
+TGID: 2481
+Start time (clock ticks since boot): 173456
+State: S (sleeping)
+Threads: 2
+Real UID: 1001
+Effective UID: 1001
+
+[SCHEDULING]
+User CPU ticks: 10000
+System CPU ticks: 2345
+Clock ticks per second: 100
+Nice (leader): 0
+Raw priority (leader): 20
+Policy ID (leader): 0
+Voluntary context switches (leader): 48291
+Involuntary context switches (leader): 183
+Allowed CPUs (leader): 0-1
+
+[MEMORY]
+Virtual memory (KiB): 372736
+Resident memory (KiB): 131072
+Peak virtual memory (KiB): 380928
+Peak resident memory (KiB): 139264
+Anonymous resident memory (KiB): 98304
+File-backed resident memory (KiB): 32768
+Shmem resident memory (KiB): 0
+Anonymous private swap (KiB): 0
+Minor page faults: 30942
+Major page faults: 4
+
+[FILE DESCRIPTORS]
+Open descriptors: 7800
+Soft limit: 8192
+Hard limit: 524288
+Descriptors below soft limit: 7800
+Descriptors at or above soft limit: 0
+Available descriptor numbers: 392
+Utilization: 95.21%
+Status: WARNING
+
+[WAIT STATE]
+Leader state: S
+Leader wait channel: ep_poll
+Thread state scan: Complete
+Thread sample limit: 64
+Thread entries enumerated: 2
+Threads sampled: 2
+Threads unavailable: 0
+Threads omitted: 0
+Sampled threads in D state: 0
+Thread 2481: S | ep_poll
+Thread 2482: S | futex_wait_queue
+
+[SIGNALS]
+Queued signals (real UID): 0
+Signal queue limit (process): 14437
+Leader pending signals: 0000000000000000 (None)
+Shared pending signals: 0000000000000000 (None)
+Leader blocked signals: 0000000000010000 (SIGCHLD)
+Ignored signals (process): 0000000000001000 (SIGPIPE)
+Caught signals (process): 0000000000010000 (SIGCHLD)
+Thread 2481 signals: Pending=0000000000000000 (None) | Blocked=0000000000010000 (SIGCHLD)
+Thread 2482 signals: Pending=0000000000000000 (None) | Blocked=0000000000010000 (SIGCHLD)
+
+[NAMESPACES]
+PID hierarchy (NSpid): 2481
+TGID hierarchy (NStgid): 2481
+Process group hierarchy (NSpgid): 2481
+Session hierarchy (NSsid): 2481
+Visible PID namespace levels: 1
+Innermost PID (NSpid): 2481
+pid: pid:[4026531836]
+pid_for_children: pid:[4026531836]
+mnt: mnt:[4026531841]
+net: net:[4026531840]
+uts: uts:[4026531838]
+ipc: ipc:[4026531839]
+user: user:[4026531837]
+cgroup: cgroup:[4026531835]
+time: time:[4026531834]
+time_for_children: time:[4026531834]
+
+[CGROUPS]
+Hierarchy mode: v2
+Cgroup path (reader namespace): /system.slice/squid.service
+Cgroup collection: Resolved
+Resolved directory: /sys/fs/cgroup/system.slice/squid.service
+Cgroup2 mount root: /
+Cgroup type: domain
+CPU quota (us): 100000
+CPU period (us): 100000
+CPU usage (us, cumulative): 123456789
+CPU user time (us, cumulative): 100000000
+CPU system time (us, cumulative): 23456789
+CPU periods (cumulative): 2000
+CPU throttled periods (cumulative): 0
+CPU throttled time (us, cumulative): 0
+Memory current (bytes): 150994944
+Memory high (bytes): 234881024
+Memory max (bytes): 268435456
+Swap current (bytes): 0
+Swap max (bytes): 0
+Memory low events (cumulative): 0
+Memory high events (cumulative): 0
+Memory max events (cumulative): 0
+OOM events (cumulative): 0
+OOM kills (cumulative): 0
+OOM group kills (cumulative): 0
+Tasks current: 2
+Tasks max: 64
+Task limit events (cumulative): 0
+
+[DIAGNOSTIC FINDINGS]
+[WARNING] FD_LIMIT_NEAR: At least 90% of descriptor numbers below the soft limit are occupied.

@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "metadata": {
+    "snapshot_consistency": "best_effort_non_atomic",
+    "tool_version": "0.1.0-dev",
+    "report_format": "json",
+    "collection_started_utc": "2026-12-24T12:00:00.123456789Z",
+    "collection_completed_utc": "2026-12-24T12:00:00.223456789Z",
+    "observer_hostname": "example-host",
+    "kernel_release": "5.14.0-example",
+    "boot_id": "11111111-2222-4333-8444-555555555555",
+    "observer_euid": 0,
+    "observer_pid_namespace": "pid:[4026531836]",
+    "observer_mount_namespace": "mnt:[4026531841]",
+    "observer_cgroup_namespace": "cgroup:[4026531835]"
+  },
+  "process_identity": {
+    "name": "squid",
+    "pid": 2481,
+    "ppid": 1,
+    "tgid": 2481,
+    "starttime_ticks": 173456,
+    "state": "S (sleeping)",
+    "state_code": "S",
+    "threads": 2,
+    "real_uid": 1001,
+    "effective_uid": 1001
+  },
+  "scheduling": {
+    "user_cpu_ticks": 10000,
+    "system_cpu_ticks": 2345,
+    "clock_ticks_per_second": 100,
+    "nice": 0,
+    "raw_priority": 20,
+    "policy_id": 0,
+    "voluntary_context_switches": 48291,
+    "involuntary_context_switches": 183,
+    "allowed_cpus": "0-1"
+  },
+  "memory": {
+    "virtual_kib": 372736,
+    "resident_kib": 131072,
+    "peak_virtual_kib": 380928,
+    "peak_resident_kib": 139264,
+    "anon_rss_kib": 98304,
+    "file_rss_kib": 32768,
+    "shmem_rss_kib": 0,
+    "swap_kib": 0,
+    "minor_faults": 30942,
+    "major_faults": 4
+  },
+  "file_descriptors": {
+    "open_count": 7800,
+    "soft_limit": 8192,
+    "hard_limit": 524288,
+    "below_soft_limit": 7800,
+    "at_or_above_soft_limit": 0,
+    "available": 392,
+    "utilization_percent": 95.21,
+    "condition": "near"
+  },
+  "wait_state": {
+    "leader_state": "S",
+    "leader_wait_channel": {
+      "status": "reported",
+      "symbol": "ep_poll"
+    },
+    "scan_status": "Complete",
+    "sample_limit": 64,
+    "enumerated": 2,
+    "sampled": 2,
+    "unavailable": 0,
+    "omitted": 0,
+    "sampled_d_state": 0
+  },
+  "signals": {
+    "queued_real_uid": 0,
+    "queue_limit": 14437,
+    "leader_pending": {
+      "mask": "0000000000000000",
+      "signal_numbers": []
+    },
+    "shared_pending": {
+      "mask": "0000000000000000",
+      "signal_numbers": []
+    },
+    "leader_blocked": {
+      "mask": "0000000000010000",
+      "signal_numbers": [
+        17
+      ]
+    },
+    "ignored": {
+      "mask": "0000000000001000",
+      "signal_numbers": [
+        13
+      ]
+    },
+    "caught": {
+      "mask": "0000000000010000",
+      "signal_numbers": [
+        17
+      ]
+    }
+  },
+  "namespaces": {
+    "pid_hierarchy": [
+      2481
+    ],
+    "tgid_hierarchy": [
+      2481
+    ],
+    "process_group_hierarchy": [
+      2481
+    ],
+    "session_hierarchy": [
+      2481
+    ],
+    "visible_pid_levels": 1,
+    "innermost_pid": 2481,
+    "pid": "pid:[4026531836]",
+    "pid_for_children": "pid:[4026531836]",
+    "mnt": "mnt:[4026531841]",
+    "net": "net:[4026531840]",
+    "uts": "uts:[4026531838]",
+    "ipc": "ipc:[4026531839]",
+    "user": "user:[4026531837]",
+    "cgroup": "cgroup:[4026531835]",
+    "time": "time:[4026531834]",
+    "time_for_children": "time:[4026531834]"
+  },
+  "cgroups": {
+    "hierarchy_mode": "v2",
+    "path": "/system.slice/squid.service",
+    "collection_status": "Resolved",
+    "directory": "/sys/fs/cgroup/system.slice/squid.service",
+    "mount_root": "/",
+    "type": "domain",
+    "cpu_quota_usec": 100000,
+    "cpu_period_usec": 100000,
+    "cpu_usage_usec": 123456789,
+    "cpu_user_usec": 100000000,
+    "cpu_system_usec": 23456789,
+    "cpu_periods": 2000,
+    "cpu_throttled_periods": 0,
+    "cpu_throttled_usec": 0,
+    "memory_current_bytes": 150994944,
+    "memory_high_bytes": 234881024,
+    "memory_max_bytes": 268435456,
+    "swap_current_bytes": 0,
+    "swap_max_bytes": 0,
+    "memory_low_events": 0,
+    "memory_high_events": 0,
+    "memory_max_events": 0,
+    "oom_events": 0,
+    "oom_kills": 0,
+    "oom_group_kills": 0,
+    "tasks_current": 2,
+    "tasks_max": 64,
+    "task_limit_events": 0
+  },
+  "threads": [
+    {
+      "tid": 2481,
+      "state_code": "S",
+      "wait_channel": {
+        "status": "reported",
+        "symbol": "ep_poll"
+      },
+      "pending_signals": {
+        "mask": "0000000000000000",
+        "signal_numbers": []
+      },
+      "blocked_signals": {
+        "mask": "0000000000010000",
+        "signal_numbers": [
+          17
+        ]
+      }
+    },
+    {
+      "tid": 2482,
+      "state_code": "S",
+      "wait_channel": {
+        "status": "reported",
+        "symbol": "futex_wait_queue"
+      },
+      "pending_signals": {
+        "mask": "0000000000000000",
+        "signal_numbers": []
+      },
+      "blocked_signals": {
+        "mask": "0000000000010000",
+        "signal_numbers": [
+          17
+        ]
+      }
+    }
+  ],
+  "findings": [
+    {
+      "code": "FD_LIMIT_NEAR",
+      "severity": "WARNING",
+      "message": "At least 90% of descriptor numbers below the soft limit are occupied."
+    }
+  ]
+}

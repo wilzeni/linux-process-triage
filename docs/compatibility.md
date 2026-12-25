@@ -9,7 +9,9 @@ Linux Process Triage is a standalone Bash script. It does not require systemd, a
 - GNU-compatible system utilities with the command options listed below.
 - Python 3 (standard library only) for `--format json`; text output has no Python dependency.
 
-Rocky Linux 9 (x86_64, Bash 5.1) is the initial manually validated development environment. Debian and Ubuntu are priority compatibility targets; other Bash-based distributions may work but are not claimed as tested. Alpine Linux is outside the initial support scope.
+The initial validated environments are Rocky Linux 9.9 (native x86_64 VM, Bash 5.1), Ubuntu 24.04 (native CI runner), and Debian 12, Debian 13 and Rocky Linux 9 (CI containers). The container jobs validate distribution user space against the runner kernel; they do not validate each distribution's native kernel configuration. See the [CI matrix](ci.md) for details.
+
+Other Bash-based distributions may work but are not claimed as tested. Bash 5.0 is the minimum runtime requirement, not a claim that every Bash release has been tested. Alpine Linux is outside the initial support scope.
 
 ## Runtime dependencies
 
