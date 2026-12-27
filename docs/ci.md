@@ -12,13 +12,13 @@ bash tests/run.sh --standard
 
 The standard suite checks Bash and Python syntax, all unit suites, and the non-privileged integrations. It requires a readable procfs, cgroup v2 membership, the complete runtime tool set (including Python 3), common test utilities, and an inherited soft file descriptor limit of at least 64.
 
-Run the separate privileged integration suite only in an authorized test environment with systemd and cgroup v2:
+Run the separate privileged integration suite only in an authorized test environment with systemd, cgroup v2 and Python 3.9 or newer:
 
 ```sh
 sudo bash tests/run.sh --privileged
 ```
 
-This explicitly opts in to the nested PID namespace test and a temporary, resource-limited systemd service. These tests must not be run implicitly on a production host. The test runner stops on a failed suite and returns a nonzero status.
+This explicitly opts in to the nested PID namespace test, a temporary resource-limited systemd service, and a cross-UID collection test. The latter starts a temporary root-owned process, runs the CLI with a non-root numeric UID/GID and cleared supplementary groups, and compares the report with direct procfs observations under the same credentials. It does not create system accounts or modify system permissions. It also checks process identity, limits, cgroup membership and descriptor numbers before and after collection. These tests must not be run implicitly on a production host. The test runner stops on a failed suite and returns a nonzero status.
 
 ## GitHub Actions matrix
 
@@ -28,7 +28,7 @@ This explicitly opts in to the nested PID namespace test and a temporary, resour
 | Debian 12 container | Standard suite against Debian 12 user space |
 | Debian 13 container | Standard suite against Debian 13 user space |
 | Rocky Linux 9 container | Standard suite against Rocky Linux 9 user space |
-| Ubuntu 24.04 hosted runner | Privileged namespace and systemd suite, trusted main-branch runs only |
+| Ubuntu 24.04 hosted runner | Privileged namespace, systemd and cross-UID suite, trusted main-branch runs only |
 
 The container jobs install distribution-specific test dependencies and execute the tests as an unprivileged UID with the repository mounted read-only. They use the runner's Linux kernel and an isolated cgroup namespace; passing these jobs validates user-space compatibility, not the distribution's own kernel configuration.
 

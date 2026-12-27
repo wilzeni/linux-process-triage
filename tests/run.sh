@@ -8,7 +8,7 @@ cd -- "$ROOT_DIR"
 usage() {
     printf 'Usage: tests/run.sh [--standard|--privileged]\n'
     printf '  --standard    Run syntax checks and ordinary test suites (default).\n'
-    printf '  --privileged  Run only the two explicit root/systemd tests.\n'
+    printf '  --privileged  Run explicitly authorized root/systemd tests.\n'
 }
 
 die() {
@@ -106,6 +106,8 @@ run_privileged() {
     run_suite "TRANSIENT CGROUP LIMITS" env TRIAGE_TEST_PRIVILEGED=1 \
         python3 tests/integration/process-cgroups.py \
         ProcessCgroupTests.test_transient_cgroup_limits
+    run_suite "PRIVILEGE BOUNDARIES" env TRIAGE_TEST_PRIVILEGED=1 \
+        python3 tests/integration/privilege-boundaries.py
 
     printf '\nPASS: Privileged test suites completed\n'
 }

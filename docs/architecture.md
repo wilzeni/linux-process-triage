@@ -71,6 +71,6 @@ See [JSON schema](json-report.md) for field meanings and [runtime compatibility]
 
 ## Testing
 
-The unit suites cover parsing, unavailable evidence, races and finding boundaries. Integration fixtures exercise live processes, stopped and zombie states, memory allocation, descriptor exhaustion, thread waits and signals. Separate privileged tests exercise nested PID namespaces and resource-limited systemd cgroups.
+The unit suites cover parsing, unavailable evidence, races and finding boundaries. Integration fixtures exercise live processes, stopped and zombie states, memory allocation, descriptor exhaustion, thread waits and signals. Separate privileged tests exercise nested PID namespaces, resource-limited systemd cgroups, and cross-UID visibility and target integrity.
 
 See [CI and tests](ci.md).

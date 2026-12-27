@@ -21,6 +21,7 @@ The project follows semantic versioning for releases. The JSON schema has its ow
 - Unit and integration test runner, Linux compatibility matrix and privileged integration workflow.
 - Project documentation, synthetic evidence examples and MIT license.
 - Terminal-safe text rendering for untrusted strings, with regression tests for control bytes and unchanged JSON evidence.
+- Privileged integration test for cross-UID visibility, unavailable evidence and target integrity.
 
 ### Scope
 
