@@ -164,6 +164,7 @@ The tool requires Bash 5.0+ and GNU-compatible utilities. Python 3 is required o
 - [Continuous integration and tests](docs/ci.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
+- [Security policy and responsible disclosure](SECURITY.md)
 
 ## License
 

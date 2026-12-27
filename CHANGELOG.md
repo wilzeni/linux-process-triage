@@ -22,6 +22,7 @@ The project follows semantic versioning for releases. The JSON schema has its ow
 - Project documentation, synthetic evidence examples and MIT license.
 - Terminal-safe text rendering for untrusted strings, with regression tests for control bytes and unchanged JSON evidence.
 - Privileged integration test for cross-UID visibility, unavailable evidence and target integrity.
+- Security policy, responsible disclosure guidance, local artifact ignore rules and LF line-ending normalization.
 
 ### Scope
 

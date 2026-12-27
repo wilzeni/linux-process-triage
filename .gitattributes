@@ -1,0 +1,2 @@
+# Normalize tracked text to LF, including on Windows checkouts.
+* text=auto eol=lf

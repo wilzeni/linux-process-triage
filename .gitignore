@@ -1,0 +1,33 @@
+# Local agent and workspace configuration
+/AGENTS.md
+/.agents/
+/.codex/
+/.aws/
+
+# Local environment, credentials and keys
+.env
+.env.*
+!.env.example
+.ssh/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Generated release artifacts and diagnostic evidence
+/dist/
+/reports/
+/evidence*.json
+/evidence*.txt
+*.patch
+*.log
+
+# Python and editor artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.swp
+*~
+.DS_Store
+Thumbs.db

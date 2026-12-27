@@ -40,6 +40,8 @@ Do not run privileged test workloads on production systems. See [CI and test req
 
 ## Bug reports
 
+Report potential security vulnerabilities according to the [security policy](SECURITY.md), not in public issue details.
+
 Include the tool version, distribution, kernel, Bash version, reproduction steps, exit code and relevant sanitized evidence. For collection issues, include stderr and distinguish missing fields from observed zeroes.
 
 Do not publish credentials, customer identifiers, real internal hostnames or other sensitive data. Prefer controlled reproductions and synthetic fixtures.
