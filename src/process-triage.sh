@@ -4,6 +4,29 @@ set -uo pipefail
 
 readonly TRIAGE_VERSION='0.1.0-dev'
 
+# Render untrusted text as printable ASCII, independently of the caller's
+# locale. Escape literal backslashes so encoded bytes remain unambiguous.
+# Keep original values in the snapshot and let the JSON encoder handle them.
+escape_text() {
+    local value=$1 byte ordinal encoded result=
+    local LC_ALL=C
+    local -i i
+
+    for ((i=0; i<${#value}; i++)); do
+        byte=${value:i:1}
+        case "$byte" in
+            \\) result+='\\' ;;
+            [[:print:]]) result+=$byte ;;
+            *)
+                printf -v ordinal '%d' "'$byte"
+                printf -v encoded '\\x%02X' "$(( ordinal & 255 ))"
+                result+=$encoded
+                ;;
+        esac
+    done
+    printf '%s' "$result"
+}
+
 usage() {
     printf 'Usage: process-triage --pid PID\n'
     printf '       process-triage --pid PID --format text|json\n'
@@ -14,7 +37,7 @@ usage() {
 fail() {
     local exit_code=$1
     shift
-    printf 'Error: %s\n' "$*" >&2
+    printf 'Error: %s\n' "$(escape_text "$*")" >&2
     exit "$exit_code"
 }
 
@@ -169,8 +192,8 @@ render_report_metadata() {
     printf 'Report format: %s\n' "${metadata_ref[format]}"
     printf 'Collection started (UTC): %s\n' "${metadata_ref[started_at]:-Unavailable}"
     printf 'Collection completed (UTC): %s\n' "${metadata_ref[completed_at]:-Unavailable}"
-    printf 'Observer hostname: %s\n' "${metadata_ref[observer_hostname]:-Unavailable}"
-    printf 'Kernel release: %s\n' "${metadata_ref[kernel_release]:-Unavailable}"
+    printf 'Observer hostname: %s\n' "$(escape_text "${metadata_ref[observer_hostname]:-Unavailable}")"
+    printf 'Kernel release: %s\n' "$(escape_text "${metadata_ref[kernel_release]:-Unavailable}")"
     printf 'Observed boot ID: %s\n' "${metadata_ref[boot_id]:-Unavailable}"
     printf 'Observer effective UID: %s\n' "${metadata_ref[observer_euid]}"
     printf 'Observer PID namespace: %s\n' "${metadata_ref[observer_ns_pid]:-Unavailable}"
@@ -1043,12 +1066,12 @@ render_process_identity() {
     local -n identity_ref=$1
 
     printf '[PROCESS IDENTITY]\n'
-    printf 'Name: %s\n' "${identity_ref[name]}"
+    printf 'Name: %s\n' "$(escape_text "${identity_ref[name]}")"
     printf 'PID: %s\n' "${identity_ref[pid]}"
     printf 'PPID: %s\n' "${identity_ref[ppid]}"
     printf 'TGID: %s\n' "${identity_ref[tgid]}"
     printf 'Start time (clock ticks since boot): %s\n' "${identity_ref[starttime]}"
-    printf 'State: %s\n' "${identity_ref[state]}"
+    printf 'State: %s\n' "$(escape_text "${identity_ref[state]}")"
     printf 'Threads: %s\n' "${identity_ref[threads]}"
     printf 'Real UID: %s\n' "${identity_ref[real_uid]}"
     printf 'Effective UID: %s\n' "${identity_ref[effective_uid]}"
@@ -1229,10 +1252,10 @@ render_cgroup_metrics() {
 
     printf '\n[CGROUPS]\n'
     printf 'Hierarchy mode: %s\n' "${cg_ref[mode]:-Unavailable}"
-    printf 'Cgroup path (reader namespace): %s\n' "${cg_ref[path]:-Unavailable}"
+    printf 'Cgroup path (reader namespace): %s\n' "$(escape_text "${cg_ref[path]:-Unavailable}")"
     printf 'Cgroup collection: %s\n' "${cg_ref[status]:-Unavailable}"
-    printf 'Resolved directory: %s\n' "${cg_ref[directory]:-Unavailable}"
-    printf 'Cgroup2 mount root: %s\n' "${cg_ref[mount_root]:-Unavailable}"
+    printf 'Resolved directory: %s\n' "$(escape_text "${cg_ref[directory]:-Unavailable}")"
+    printf 'Cgroup2 mount root: %s\n' "$(escape_text "${cg_ref[mount_root]:-Unavailable}")"
     printf 'Cgroup type: %s\n' "${cg_ref[type]:-Unavailable}"
 
     # Limits are local to the resolved cgroup, not computed effective limits.

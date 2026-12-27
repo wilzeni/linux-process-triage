@@ -152,6 +152,7 @@ The tool requires Bash 5.0+ and GNU-compatible utilities. Python 3 is required o
 - Thread evidence is sampled up to 64 entries; a partial scan cannot establish the absence of a condition.
 - Cgroup limits describe the resolved local cgroup, not effective limits across all ancestors. Resource event counters are cumulative.
 - Kernel configuration, namespace visibility and security policies may restrict evidence. Unavailable fields are not zero.
+- Free-form strings in text reports and error messages escape non-printable and non-ASCII bytes and literal backslashes. JSON retains the observed values according to its documented encoding; consumers must sanitize decoded strings for their display context.
 - Reports may contain sensitive host identity, resource usage, namespace identifiers and cgroup paths. Review and sanitize them before sharing.
 
 ## Documentation and development

@@ -518,5 +518,43 @@ run_case "zero process group preserved" 0 '^Process group hierarchy \(NSpgid\): 
 run_case "zero session ID preserved" 0 '^Session hierarchy \(NSsid\): 100 0$' '' mock_collect_identity namespace_group_zero
 run_case "namespace isolation no automatic finding" 0 '^No diagnostic findings\.$' '' mock_collect_identity stable
 
+# Compare in the subshell; never print unsanitized fixture data on failure.
+assert_escaped_text() {
+    [[ $(escape_text "$1") == "$2" ]]
+}
+
+assert_escaped_metadata() {
+    local -A metadata=(
+        [version]=test [format]=text [observer_euid]=1000
+        [observer_hostname]=$'node\xc2\x9b'
+        [kernel_release]=$'kernel\x7f'
+    )
+    local output
+    output=$(render_report_metadata metadata)
+    [[ $output == *'Observer hostname: node\xC2\x9B'* &&
+       $output == *'Kernel release: kernel\x7F'* ]]
+}
+
+assert_escaped_cgroup_paths() {
+    local -A metrics=(
+        [path]=$'/service\xc2\x9b'
+        [directory]=$'/sys/fs/cgroup/service\xc2\x9b'
+        [mount_root]='/root\literal'
+    )
+    local output
+    output=$(render_cgroup_metrics metrics)
+    [[ $output == *'Cgroup path (reader namespace): /service\xC2\x9B'* &&
+       $output == *'Resolved directory: /sys/fs/cgroup/service\xC2\x9B'* &&
+       $output == *'Cgroup2 mount root: /root\\literal'* ]]
+}
+
+run_case "printable ASCII text preserved" 0 '' '' assert_escaped_text 'triage ) test' 'triage ) test'
+run_case "text control bytes escaped" 0 '' '' assert_escaped_text $'a\x1b[31m\r\n\t\x7f' 'a\x1B[31m\x0D\x0A\x09\x7F'
+run_case "text high bytes escaped" 0 '' '' assert_escaped_text $'\x80\x9b\xff\xc2\xa3' '\x80\x9B\xFF\xC2\xA3'
+run_case "literal text backslash escaped" 0 '' '' assert_escaped_text 'name\x1B' 'name\\x1B'
+run_case "empty text preserved" 0 '' '' assert_escaped_text '' ''
+run_case "observer text fields escaped" 0 '' '' assert_escaped_metadata
+run_case "cgroup text paths escaped" 0 '' '' assert_escaped_cgroup_paths
+
 printf '\nResults: %s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]

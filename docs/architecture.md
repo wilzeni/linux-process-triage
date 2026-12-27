@@ -65,7 +65,7 @@ Zero findings means no configured finding condition was observed in the collecte
 
 ## Output contract
 
-Text is rendered directly from collected values. JSON uses a fixed field mapping and NUL-delimited internal records passed to a Python standard-library encoder. Kernel strings are data, not executable code. JSON uses exact integer serialization, escaped strings and explicit nulls for unavailable or inapplicable values.
+Text is rendered from collected values. Free-form process names, observer strings, cgroup paths and error messages escape non-printable and non-ASCII bytes as `\xHH` (two uppercase hexadecimal digits) and literal backslashes as `\\`. This keeps those fields safe to display in a terminal without changing the collected snapshot. Printable ASCII is preserved. JSON uses a fixed field mapping and NUL-delimited internal records passed to a Python standard-library encoder. Kernel strings are data, not executable code. JSON uses exact integer serialization, escaped strings and explicit nulls for unavailable or inapplicable values. Decoded JSON strings are still untrusted and consumers must escape them for their own display context.
 
 See [JSON schema](json-report.md) for field meanings and [runtime compatibility](compatibility.md) for dependency and privilege boundaries.
 

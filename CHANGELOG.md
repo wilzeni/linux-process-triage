@@ -20,6 +20,7 @@ The project follows semantic versioning for releases. The JSON schema has its ow
 - Runtime environment validation and graceful handling of missing optional dependencies.
 - Unit and integration test runner, Linux compatibility matrix and privileged integration workflow.
 - Project documentation, synthetic evidence examples and MIT license.
+- Terminal-safe text rendering for untrusted strings, with regression tests for control bytes and unchanged JSON evidence.
 
 ### Scope
 

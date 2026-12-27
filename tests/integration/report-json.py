@@ -90,6 +90,56 @@ class ReportJsonTests(unittest.TestCase):
             self.assertIn(b"Report format: text\n", result.stdout)
             self.assertIn(f"PID: {worker.pid}\n".encode(), result.stdout)
 
+    def test_control_character_process_name(self):
+        # The kernel allows ESC in comm. Never write the raw report to a
+        # terminal, including in an assertion failure.
+        code = r"""
+import ctypes
+import sys
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(15, ctypes.c_char_p(b"triage\x1b[31m"), 0, 0, 0) != 0:
+    raise OSError(ctypes.get_errno(), "prctl failed")
+print("ready", flush=True)
+sys.stdin.read()
+"""
+        worker = subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
+        self.addCleanup(self.cleanup_process, worker)
+        readable, _, _ = select.select([worker.stdout], [], [], 5)
+        self.assertTrue(readable, "Fixture did not become ready")
+        self.assertEqual(worker.stdout.readline().strip(), b"ready")
+        raw = Path(f"/proc/{worker.pid}/status").read_bytes()
+        self.assertIn(b"Name:\ttriage\x1b[31m\n", raw)
+
+        text = self.run_cli("--pid", str(worker.pid))
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertNotIn(b"\x1b", text.stdout)
+        self.assertIn(b"Name: triage\\x1B[31m\n", text.stdout)
+
+        structured = self.run_cli("--pid", str(worker.pid), "--format", "json")
+        self.assertEqual(structured.returncode, 0, structured.stderr)
+        self.assertNotIn(b"\x1b", structured.stdout)
+        self.assertEqual(
+            json.loads(structured.stdout)["process_identity"]["name"],
+            "triage\x1b[31m",
+        )
+
+    def test_invalid_argument_diagnostics_escape_controls(self):
+        payload = "bad\x1b[31m\n"
+        cases = (
+            (("--pid", payload), b"Error: Invalid PID: "),
+            (("--pid", str(os.getpid()), "--format", payload),
+             b"Error: Invalid report format: "),
+        )
+        for args, prefix in cases:
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, prefix + b"bad\\x1B[31m\\x0A\n")
+
     def test_json_multithread_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             ready = Path(directory) / "ready"
