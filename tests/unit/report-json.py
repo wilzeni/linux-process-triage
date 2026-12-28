@@ -14,7 +14,7 @@ source "$1"
 set -euo pipefail
 scenario=$2
 
-declare -A metadata=([version]=0.1.0-dev [format]=json [observer_euid]=0)
+declare -A metadata=([version]=0.1.0 [format]=json [observer_euid]=0)
 declare -A identity=([name]=$'quote"\\tab\tline\ncaf\303\251' [pid]=123
     [ppid]=0 [tgid]=123 [starttime]=18446744073709551615 [threads]=2
     [real_uid]=0 [effective_uid]=0 [state]='S (sleeping)' [state_code]=S)
@@ -102,7 +102,7 @@ class ReportJsonUnitTests(unittest.TestCase):
             "memory", "file_descriptors", "wait_state", "signals",
             "namespaces", "cgroups", "threads", "findings",
         })
-        self.assertEqual(report["metadata"]["tool_version"], "0.1.0-dev")
+        self.assertEqual(report["metadata"]["tool_version"], "0.1.0")
         self.assertEqual(report["metadata"]["report_format"], "json")
         self.assertEqual(report["metadata"]["snapshot_consistency"], "best_effort_non_atomic")
 

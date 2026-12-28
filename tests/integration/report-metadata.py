@@ -19,7 +19,7 @@ class ReportMetadataTests(unittest.TestCase):
     def test_version(self):
         result = self.run_triage("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "process-triage 0.1.0-dev\n")
+        self.assertEqual(result.stdout, "process-triage 0.1.0\n")
         self.assertEqual(result.stderr, "")
 
     def test_live_evidence_metadata(self):
@@ -32,7 +32,7 @@ class ReportMetadataTests(unittest.TestCase):
             section = result.stdout.split("\n[", 1)[0]
             fields = dict(line.split(": ", 1) for line in section.splitlines()[1:]
                           if line)
-            self.assertEqual(fields["Tool version"], "0.1.0-dev")
+            self.assertEqual(fields["Tool version"], "0.1.0")
             self.assertEqual(fields["Report format"], "text")
             self.assertEqual(fields["Observer hostname"], os.uname().nodename)
             self.assertEqual(fields["Kernel release"], os.uname().release)

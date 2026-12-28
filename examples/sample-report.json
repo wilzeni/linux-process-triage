@@ -2,7 +2,7 @@
   "schema_version": 1,
   "metadata": {
     "snapshot_consistency": "best_effort_non_atomic",
-    "tool_version": "0.1.0-dev",
+    "tool_version": "0.1.0",
     "report_format": "json",
     "collection_started_utc": "2026-12-24T12:00:00.123456789Z",
     "collection_completed_utc": "2026-12-24T12:00:00.223456789Z",

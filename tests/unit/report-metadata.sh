@@ -80,7 +80,7 @@ run_case() {
     fi
 }
 
-run_case 'tool version' valid '^Tool version: 0\.1\.0-dev$'
+run_case 'tool version' valid '^Tool version: 0\.1\.0$'
 run_case 'report format' valid '^Report format: text$'
 run_case 'UTC collection start' valid '^Collection started \(UTC\): 2026-12-23T22:00:00\.123456789Z$'
 run_case 'UTC collection end' valid '^Collection completed \(UTC\): 2026-12-23T22:00:00\.234567890Z$'

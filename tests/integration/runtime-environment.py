@@ -91,7 +91,7 @@ class RuntimeEnvironmentTests(unittest.TestCase):
         self.assertEqual(help_result.stderr, "")
         version_result = self.run_cli("--version", missing=missing)
         self.assertEqual(version_result.returncode, 0, version_result.stderr)
-        self.assertEqual(version_result.stdout, "process-triage 0.1.0-dev\n")
+        self.assertEqual(version_result.stdout, "process-triage 0.1.0\n")
         self.assertEqual(version_result.stderr, "")
 
     def test_missing_find(self):

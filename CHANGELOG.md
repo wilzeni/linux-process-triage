@@ -6,6 +6,8 @@ The project follows semantic versioning for releases. The JSON schema has its ow
 
 ## [Unreleased]
 
+## [0.1.0]
+
 ### Added
 
 - Process identity checks using PID, thread-group identity and start time, with controlled failure when identity cannot be verified.
@@ -23,6 +25,7 @@ The project follows semantic versioning for releases. The JSON schema has its ow
 - Terminal-safe text rendering for untrusted strings, with regression tests for control bytes and unchanged JSON evidence.
 - Privileged integration test for cross-UID visibility, unavailable evidence and target integrity.
 - Security policy, responsible disclosure guidance, local artifact ignore rules and LF line-ending normalization.
+- Standalone release packaging from an annotated Git tag, embedded MIT notice and SHA-256 checksums.
 
 ### Scope
 

@@ -10,32 +10,47 @@ It is a standalone Bash tool for infrastructure engineers, system administrators
 
 ## Quick start
 
-Run from a Linux system with Bash 5.0 or newer and a readable procfs:
+### Install from GitHub Releases
+
+Use a Linux system with Bash 5.0 or newer and a readable procfs. Download the `process-triage` executable and `SHA256SUMS` from the matching [GitHub release](https://github.com/wilzeni/linux-process-triage/releases) into the same directory.
+
+Verify the download before executing or installing it:
+
+```bash
+sha256sum --check SHA256SUMS &&
+chmod 0755 process-triage &&
+./process-triage --version &&
+./process-triage --pid "$$"
+```
+
+To make the command available system-wide:
+
+```bash
+sudo install -m 0755 process-triage /usr/local/bin/process-triage
+process-triage --version
+process-triage --pid "$$"
+```
+
+Collect structured evidence for automation:
+
+```bash
+process-triage --pid "$$" --format json > evidence.json
+python3 -m json.tool evidence.json
+```
+
+Replace `$$` with the PID of the process to investigate. Use the PID visible in the collector's procfs context, not an arbitrary container-local PID.
+
+No compilation, daemon or Docker image is required. Python 3 is needed only for JSON output.
+
+### Run from source
+
+To inspect or contribute to the source code:
 
 ```bash
 git clone https://github.com/wilzeni/linux-process-triage.git
 cd linux-process-triage
 ./src/process-triage.sh --pid "$$"
 ```
-
-Collect structured evidence for automation:
-
-```bash
-./src/process-triage.sh --pid "$$" --format json > evidence.json
-python3 -m json.tool evidence.json
-```
-
-Replace `$$` with the PID of the process to investigate. Use the PID visible in the collector's procfs context, not an arbitrary container-local PID.
-
-To install directly from the source checkout for all users:
-
-```bash
-sudo install -m 0755 src/process-triage.sh /usr/local/bin/process-triage
-process-triage --version
-process-triage --pid "$$"
-```
-
-The first release is planned for GitHub Releases as a standalone executable with SHA-256 checksums. No compilation, daemon or Docker image is required. This branch is currently in development.
 
 ## What it collects
 
@@ -165,6 +180,7 @@ The tool requires Bash 5.0+ and GNU-compatible utilities. Python 3 is required o
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy and responsible disclosure](SECURITY.md)
+- [Release engineering](docs/release.md)
 
 ## License
 

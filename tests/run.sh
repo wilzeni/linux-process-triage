@@ -52,7 +52,7 @@ validate_test_environment() {
 
 check_syntax() {
     local script
-    for script in src/*.sh tests/run.sh tests/unit/*.sh tests/integration/*.sh; do
+    for script in src/*.sh scripts/*.sh tests/run.sh tests/unit/*.sh tests/integration/*.sh; do
         bash -n "$script"
         printf 'PASS: Bash syntax: %s\n' "$script"
     done

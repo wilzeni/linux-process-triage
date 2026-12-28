@@ -5,4 +5,4 @@ These two reports describe the same synthetic process snapshot in text and JSON 
 - [Text report](sample-report.txt)
 - [JSON report](sample-report.json)
 
-The sample tool version reflects the current development version.
+The sample tool version reflects the initial 0.1.0 release.

@@ -1,5 +1,5 @@
 [EVIDENCE REPORT]
-Tool version: 0.1.0-dev
+Tool version: 0.1.0
 Report format: text
 Collection started (UTC): 2026-12-24T12:00:00.123456789Z
 Collection completed (UTC): 2026-12-24T12:00:00.223456789Z
